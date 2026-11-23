@@ -176,3 +176,24 @@ Same app build as the Pixel (decode-time report, rate filter, stop fix). The adb
 - 90 Hz over Wi-Fi still costs about ten times the repairs of 60 Hz and an occasional rate dip, but with fewer keyframes than the first measurement (3 against 7).
 - The rate filter did not remove anything on this tablet (its panel stops at 90 and the decoder holds 100), so it is untested where it matters: a phone whose
   display runs faster than its decoder. The Pixel and this tablet both pass everything their panels offer.
+
+## 90 Hz over Wi-Fi, found and fixed (Tab S9 FE, 2026-11-23)
+The tablet could not hold 90 Hz in daily use: sessions started at 90 and fell to 60 within 10 to 20 seconds, and the PC then remembered 60. Measured with the build's own daemon in place of
+the service, over Wi-Fi, with full motion (`pdisp-pattern -a` on the virtual output at scale 1: about 90 new pictures a second) and the status sampled every 2 s. Two causes, both on the PC:
+
+1. **Keyframes forced by late feedback, not by loss** (`vsend_must_idr`). A frame the phone has not resolved holds the "oldest unresolved" mark back, and the phone gives up on a stuck frame after
+   100 ms. The limit was 133 ms, which is 12 frames at 90 Hz (8 at 60 Hz): one slow retransmit or a decoder stall crossed it ("13 frames unresolved, rtt 13 ms: sending an IDR", with `lost 0`).
+   The keyframe is a large burst, which slowed the decoder (decode 17 ms to 56-92 ms), delayed the next feedback and brought another keyframe: five in two seconds, then the rate controller cut the target
+   to 2 Mbit/s, which the governor reads as trouble. Seen over Wi-Fi (idle desktop, right after the start) and over USB (full motion). The budget is now 300 ms (`PDISP_IDR_LIMIT_MS` overrides it).
+2. **The governor counted repair packets as trouble.** At 90 Hz over this Wi-Fi about 11% of the packets are repairs (FEC and retransmits), which crossed the 12% line, although no frame was lost and the
+   queues stayed under 25 ms ("repairs heavy" was the whole reason for the step down). Repairs now count only together with a queue over 40 ms (`docs/lifecycle.md`).
+
+| run (Wi-Fi, 90 Hz, 12 to 40 Mbit/s, full motion) | rate | delivered | keyframes forced | lost | decode / send queue / phone queue |
+|---|---|---|---|---|---|
+| before, 133 ms budget | stepped to 60 Hz after 9 to 18 s, every time (4 sessions) | | 2 to 5 in the first seconds | 0 | decode up to 56-92 ms |
+| 300 ms budget only | 90 Hz for 8 s, then stepped down on "repairs heavy" | 78-79 fps | 0 | 0 | 21-29 / 13-21 / 11-20 ms |
+| 300 ms and repairs only with a queue | **90 Hz for all of 47 s** | 77-83 fps | 0 | 0 | 18-32 / 4-23 / 0-11 ms |
+| the same, default build, 36 s | **90 Hz** | 77-80 fps | 1 (after 5 lost frames, recovered) | 5 | 12-30 / 11-20 / 7-16 ms |
+
+Open: about 10% of the pictures of a 90 Hz source are not delivered (77 to 83 of 90 fps; the daemon counts them as skipped). That is the PC's own pipeline (capture, upload, encode about 7 ms a picture on this GPU)
+or the receive side; the per-stage timing at 90 Hz is the next measurement. Moving the mouse produces updates at the full 90 a second, and was the user's way of making the old build drop.

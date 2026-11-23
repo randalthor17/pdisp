@@ -1358,6 +1358,7 @@ static enum end_reason serve(struct conn *c, double run_secs)
 			last_report = now;
 			const struct vsend_stats *st = vsend_stats(D.vs);
 			const unsigned fb_dec_x10 = st->fb_decode_max_x10; /* the feedback window is reset below */
+			const unsigned fb_queue_us = st->fb_queue_max_us;
 			LOG("frames %llu (skipped %llu, idr %llu), %.1f Mbit/s target, FEC %u%%, repairs %llu, nacks %llu, lost %llu, "
 			    "queue %.1f ms, unresolved %u, phone: queue %.1f ms decode %.1f ms recv >= %.1f Mbit/s",
 			    (unsigned long long)D.frames_encoded, (unsigned long long)D.frames_skipped, (unsigned long long)D.idr_frames,
@@ -1372,7 +1373,8 @@ static enum end_reason serve(struct conn *c, double run_secs)
 			struct ratestep_sample rs = { .active = D.frames_encoded > prev_frames && D.streaming, .idr_unresolved = g_idr_unres - prev_idr,
 						      .frames_lost = (unsigned)(st->frames_lost - prev_lost), .phone_slow = fb_dec_x10 >= 500,
 						      .low_rate = vsend_bitrate_kbps(D.vs) < 6000,
-						      .heavy_repair = (st->repair_packets - prev_rep) * 100 > (st->packets - prev_pkts) * 12 && st->packets > prev_pkts + 50 };
+						      .heavy_repair = (st->repair_packets - prev_rep) * 100 > (st->packets - prev_pkts) * 12 && st->packets > prev_pkts + 50,
+						      .queue_high = vsend_queue_delay_us(D.vs) > 40000 || fb_queue_us > 40000 };
 			prev_frames = D.frames_encoded; prev_lost = st->frames_lost; prev_idr = g_idr_unres; prev_pkts = st->packets; prev_rep = st->repair_packets;
 			enum ratestep_action act = D.awaiting_ack ? RATESTEP_NONE : ratestep_tick(&g_rs, &rs);
 			if (act == RATESTEP_DOWN) {

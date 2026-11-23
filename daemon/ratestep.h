@@ -19,6 +19,7 @@ struct ratestep_sample {
 	bool phone_slow;          /* the phone reported a decode time of 50 ms or more */
 	bool low_rate;            /* the rate controller had to cut the target bitrate far down (the link or the receiver cannot take the stream) */
 	bool heavy_repair;        /* repair packets were a large share of what was sent */
+	bool queue_high;          /* the send queue or the receiver's queue was over 40 ms: the delay is being felt */
 };
 
 enum ratestep_action { RATESTEP_NONE, RATESTEP_DOWN, RATESTEP_STABLE };

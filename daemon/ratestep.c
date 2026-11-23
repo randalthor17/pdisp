@@ -11,7 +11,8 @@ void ratestep_reset(struct ratestep *r)
 enum ratestep_action ratestep_tick(struct ratestep *r, const struct ratestep_sample *s)
 {
 	if (!s->active) return RATESTEP_NONE; /* idle: neither evidence for nor against */
-	bool bad = s->idr_unresolved > 0 || s->frames_lost > 0 || s->phone_slow || s->low_rate || s->heavy_repair;
+	bool bad = s->idr_unresolved > 0 || s->frames_lost > 0 || s->phone_slow || s->low_rate ||
+		   (s->heavy_repair && s->queue_high); /* repairs alone are the error correction doing its job: trouble only when the delay shows */
 	bool severe = s->idr_unresolved >= RATESTEP_SEVERE_IDR;
 	memmove(r->bad, r->bad + 1, RATESTEP_WINDOW - 1);
 	r->bad[RATESTEP_WINDOW - 1] = bad ? 1 : 0;

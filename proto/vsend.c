@@ -10,6 +10,16 @@
 #define VS_RING 64
 #define VS_QUEUE 16384
 
+/* How long the newest frame may run ahead of the oldest one the receiver has not resolved before a keyframe is forced (see vsend_must_idr).
+ * 300 ms: at 90 Hz over Wi-Fi 133 ms (12 frames) was crossed by one late retransmit or a decoder stall, and the keyframe sent for it made the
+ * next stall likelier (docs/quality.md, "90 Hz over Wi-Fi"). PDISP_IDR_LIMIT_MS overrides it (experiments). */
+static uint64_t idr_budget_us(void)
+{
+	static uint64_t v;
+	if (!v) { const char *e = getenv("PDISP_IDR_LIMIT_MS"); v = e && atoi(e) > 0 ? (uint64_t)atoi(e) * 1000 : 300000; }
+	return v;
+}
+
 struct vs_frame {
 	bool used, held, lost, doomed;
 	uint32_t id, ref; /* the frame this one predicts from */
@@ -243,10 +253,10 @@ uint64_t vsend_rtt_us(const struct vsend *vs) { return vs->rtt_us; }
 
 bool vsend_must_idr(const struct vsend *vs, uint64_t now_us)
 {
-	/* a healthy link leaves about rtt / frame interval frames in flight: allow twice that, and never fewer than 8 at 60 Hz (the same
-	 * time, 133 ms, at other rates: the feedback arrives at a fixed pace, so more frames are in flight at 120 Hz) */
+	/* a healthy link leaves about rtt / frame interval frames in flight: allow twice that, and never fewer than 8 frames (the budget is a time, so
+	 * more frames are in flight at 120 Hz: the feedback arrives at a fixed pace) */
 	uint64_t fi = vs->cfg.frame_interval_us;
-	unsigned limit = (unsigned)(133333 / fi);
+	unsigned limit = (unsigned)(idr_budget_us() / fi);
 	if (limit < 8) limit = 8;
 	if (vs->rtt_us) {
 		unsigned rtt_frames = (unsigned)(2 * vs->rtt_us / fi) + 4;

@@ -41,15 +41,20 @@ int main(void)
 	ratestep_reset(&r);
 	for (int i = 0; i < 40; i++) assert(ratestep_tick(&r, &idle) == RATESTEP_NONE);
 
-	/* lost frames, a slow phone, a collapsed bitrate and a heavy repair load are trouble too */
+	/* lost frames, a slow phone, a collapsed bitrate and a heavy repair load with a delay that shows are trouble too */
 	struct ratestep_sample lost = { .active = true, .frames_lost = 1 }, slow = { .active = true, .phone_slow = true };
-	struct ratestep_sample lowr = { .active = true, .low_rate = true }, rep = { .active = true, .heavy_repair = true };
+	struct ratestep_sample lowr = { .active = true, .low_rate = true }, rep = { .active = true, .heavy_repair = true, .queue_high = true };
 	struct ratestep_sample *kinds[] = { &lost, &slow, &lowr, &rep };
 	for (int k = 0; k < 4; k++) {
 		ratestep_reset(&r);
 		for (int i = 0; i < 3; i++) assert(ratestep_tick(&r, kinds[k]) == RATESTEP_NONE);
 		assert(ratestep_tick(&r, kinds[k]) == RATESTEP_DOWN);
 	}
+
+	/* a heavy repair load with no delay behind it is the error correction working (a lossy Wi-Fi at 90 Hz): not trouble */
+	struct ratestep_sample repairs_only = { .active = true, .heavy_repair = true };
+	ratestep_reset(&r);
+	for (int i = 0; i < 40; i++) assert(ratestep_tick(&r, &repairs_only) != RATESTEP_DOWN); /* healthy: reported stable once, never stepped down */
 
 	/* stable once after 10 healthy ticks, and not again */
 	ratestep_reset(&r);

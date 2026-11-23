@@ -163,7 +163,7 @@ Not run yet (it needs a free VT).
 `refresh_cap_hz` (the GUI's "Highest refresh rate", `pdispd -R`) is a **ceiling**, not a promise. The daemon starts at the best rate the device offers
 under it and watches the stream (`daemon/ratestep.c`, every 2 s while frames are being sent; a static screen proves nothing):
 
-- a tick is *bad* if the daemon had to force a keyframe because frames stayed unresolved, if the device reported lost frames, or if its decode took 50 ms or more;
+- a tick is *bad* if the daemon had to force a keyframe because frames stayed unresolved, if the device reported lost frames, if its decode took 50 ms or more, if the rate controller cut the target under 6 Mbit/s, or if repair packets were over 12% of what was sent **and** a queue (the send queue or the device's) was over 40 ms. A heavy repair load alone is not bad: it is the error correction delivering every frame, which is what a lossy Wi-Fi at 90 Hz looks like;
 - a storm (3 or more forced keyframes in a tick, twice in a row) decides within about 4 s; otherwise three quarters of the ticks seen so far bad (at least four, so about 8 s) mean the device cannot sustain this rate: the daemon renegotiates (RECONFIGURE, the same mechanism as a rotation) to the next
   lower rate the device offers, never below 30 Hz, and starts counting again;
 - 10 ticks (20 s) of healthy streaming at a lowered rate are remembered per device and per transport (its key plus USB or network: the device decides what its decoder can do, the link what it can carry) in `learned_rates` beside the settings, with the cap at the time;
