@@ -98,6 +98,8 @@ struct daemon {
 	unsigned refine_left;      /* refinement pictures still to send after the last change of the screen */
 	uint64_t frames_encoded, frames_skipped, idr_frames, submit_failures, send_errors, sent_packets, reconfigs, pongs;
 	double encode_ms_sum, encode_ms_max;
+	double iv_up, iv_conv, iv_enc, iv_max; /* this report interval: summed upload, convert and encode ms, slowest frame */
+	unsigned iv_n;
 	uint64_t t_service_us, t_poll_us, auth_drops;
 	int card_index; /* the evdi card in use, for finding the connector name */
 	int codec;                 /* PROTO_CODEC_* the encoder produces; 0 while there is no encoder. Chosen once per session: a reconfiguration keeps it */
@@ -183,6 +185,8 @@ static void encode_and_submit(const uint8_t *pixels, int stride, uint64_t captur
 	double ms = p.upload_ms + p.convert_ms + p.encode_ms;
 	D.encode_ms_sum += ms;
 	if (ms > D.encode_ms_max) D.encode_ms_max = ms;
+	D.iv_up += p.upload_ms; D.iv_conv += p.convert_ms; D.iv_enc += p.encode_ms; D.iv_n++;
+	if (ms > D.iv_max) D.iv_max = ms;
 	if (p.idr) D.idr_frames++;
 	uint32_t id = (uint32_t)p.frame_index;
 	uint32_t ref = p.idr ? PROTO_NO_REF : id - (uint32_t)p.ref_distance;
@@ -1365,6 +1369,9 @@ static enum end_reason serve(struct conn *c, double run_secs)
 			    vsend_bitrate_kbps(D.vs) / 1000.0, vsend_fec_percent(D.vs), (unsigned long long)st->repair_packets,
 			    (unsigned long long)st->nacks, (unsigned long long)st->frames_lost, vsend_queue_delay_us(D.vs) / 1000.0,
 			    vsend_unresolved(D.vs), st->fb_queue_max_us / 1000.0, st->fb_decode_max_x10 / 10.0, st->fb_recv_kbps_min / 1000.0);
+			if (D.iv_n) LOG("pipeline per frame (%u frames): upload %.2f ms, convert %.2f ms, encode %.2f ms, slowest %.2f ms",
+					D.iv_n, D.iv_up / D.iv_n, D.iv_conv / D.iv_n, D.iv_enc / D.iv_n, D.iv_max);
+			D.iv_up = D.iv_conv = D.iv_enc = D.iv_max = 0; D.iv_n = 0;
 			vsend_reset_report(D.vs);
 
 			/* is this rate sustainable? A quiet screen proves nothing; trouble over most of 12 s steps down to the next rate the device offers */
