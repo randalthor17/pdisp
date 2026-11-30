@@ -25,6 +25,8 @@ struct entry {
 	uint32_t ref;
 	uint64_t capture_us;
 	uint8_t vflags;
+	bool deferred; /* the decoder was busy: this frame is complete, its reference is held, and it waits for the
+			  decoder */
 };
 
 struct owd {
@@ -52,6 +54,8 @@ struct vrecv {
 	uint16_t decode_ms_x10;	     /* the phone's decode latency, sent in the feedback */
 	uint32_t presented, dropped; /* pictures shown and skipped so far, sent in the feedback */
 	unsigned pending;
+	unsigned deferred;   /* entries with `deferred` set */
+	bool decode_blocked; /* the decoder said busy during this tick: do not offer it more frames until the next */
 	uint64_t seq_out;
 
 	/* link statistics for feedback */
@@ -82,7 +86,7 @@ struct vrecv *vrecv_create(const struct vrecv_config *cfg, const struct vrecv_ca
 	if (!vr->cfg.nack_retry_us)
 		vr->cfg.nack_retry_us = 15000;
 	if (!vr->cfg.max_pending)
-		vr->cfg.max_pending = 8;
+		vr->cfg.max_pending = 32;
 	vr->rx = vrx_create(vr->cfg.shard_size);
 	if (!vr->rx) {
 		free(vr);
@@ -138,6 +142,10 @@ static struct entry *ensure_entry(struct vrecv *vr, uint32_t id, uint64_t now_us
 {
 	struct entry *e = ent(vr, id);
 	if (!e->used || e->id != id) {
+		if (e->used && e->st == FS_PENDING)
+			vr->pending--;
+		if (e->used && e->deferred)
+			vr->deferred--;
 		entry_clear(e);
 		e->used = true;
 		e->id = id;
@@ -181,6 +189,10 @@ static void mark_lost(struct vrecv *vr, uint32_t id)
 		return;
 	if (e->st == FS_HELD || e->st == FS_LOST)
 		return;
+	if (e->deferred) {
+		e->deferred = false;
+		vr->deferred--;
+	}
 	if (e->st == FS_PENDING)
 		vr->pending--;
 	free(e->pend);
@@ -204,6 +216,7 @@ static void note_frame(struct vrecv *vr, uint32_t id, uint64_t now_us)
 			for (int i = 0; i < RING; i++)
 				entry_clear(&vr->ring[i]);
 			vr->pending = 0;
+			vr->deferred = 0;
 			vr->base = id - 1;
 			vr->newest = id - 1;
 		}
@@ -217,6 +230,35 @@ static void note_frame(struct vrecv *vr, uint32_t id, uint64_t now_us)
 
 static void resolve_pending(struct vrecv *vr);
 
+/* Keeps a complete frame the decoder could not take yet, as a pending one that already has its reference:
+ * resolve_pending() offers it again. False if there is no room for it (then the caller treats it as a failure). */
+static bool defer_frame(struct vrecv *vr, struct entry *e, uint32_t id, uint32_t ref, uint64_t capture_us,
+			uint8_t vflags, const uint8_t *data, size_t size)
+{
+	(void)id;
+	if (e->st != FS_PENDING && vr->pending >= vr->cfg.max_pending)
+		return false;
+	uint8_t *copy = malloc(size);
+	if (!copy)
+		return false;
+	memcpy(copy, data, size);
+	free(e->pend);
+	e->pend = copy;
+	e->pend_size = size;
+	e->ref = ref;
+	e->capture_us = capture_us;
+	e->vflags = vflags;
+	if (e->st != FS_PENDING) {
+		e->st = FS_PENDING;
+		vr->pending++;
+	}
+	if (!e->deferred) {
+		e->deferred = true;
+		vr->deferred++;
+	}
+	return true;
+}
+
 static void decode_frame(struct vrecv *vr, uint32_t id, uint32_t ref, uint64_t capture_us, uint8_t vflags,
 			 const uint8_t *data, size_t size)
 {
@@ -228,6 +270,10 @@ static void decode_frame(struct vrecv *vr, uint32_t id, uint32_t ref, uint64_t c
 	}
 	struct vrecv_frame f = {id, ref, capture_us, vflags, data, size};
 	int rc = vr->cb.decode ? vr->cb.decode(&f, vr->cb.user) : 0;
+	if (rc > 0 && defer_frame(vr, e, id, ref, capture_us, vflags, data, size)) {
+		vr->decode_blocked = true; /* kept; offered again on the next tick */
+		return;
+	}
 	if (rc != 0) {
 		vr->st.decoder_errors++;
 		vr->decoder_error = true;
@@ -237,6 +283,10 @@ static void decode_frame(struct vrecv *vr, uint32_t id, uint32_t ref, uint64_t c
 	}
 	if (e->st == FS_PENDING)
 		vr->pending--;
+	if (e->deferred) {
+		e->deferred = false;
+		vr->deferred--;
+	}
 	free(e->pend);
 	e->pend = NULL;
 	e->st = FS_HELD;
@@ -259,13 +309,13 @@ static void decode_frame(struct vrecv *vr, uint32_t id, uint32_t ref, uint64_t c
 static void resolve_pending(struct vrecv *vr)
 {
 	bool changed = true;
-	while (changed) {
+	while (changed && !vr->decode_blocked) {
 		changed = false;
 		for (uint32_t k = vr->base + 1; (int32_t)(vr->newest - k) >= 0; k++) {
 			struct entry *e = ent(vr, k);
 			if (!e->used || e->id != k || e->st != FS_PENDING)
 				continue;
-			uint8_t rs = state_of(vr, e->ref);
+			uint8_t rs = e->ref == PROTO_NO_REF ? FS_HELD : state_of(vr, e->ref);
 			if (rs == FS_HELD) {
 				uint8_t *p = e->pend;
 				size_t n = e->pend_size;
@@ -273,6 +323,8 @@ static void resolve_pending(struct vrecv *vr)
 				decode_frame(vr, k, e->ref, e->capture_us, e->vflags, p, n);
 				free(p);
 				changed = true;
+				if (vr->decode_blocked)
+					break; /* keep the order: nothing later goes to the decoder before this one */
 			} else if (rs == FS_LOST) {
 				mark_lost(vr, k);
 				changed = true;
@@ -310,6 +362,13 @@ static void on_complete(struct vrecv *vr, const struct vrx_frame *f, uint64_t no
 	if (!e->used || e->id != f->frame_id || (e->st != FS_UNKNOWN))
 		return; /* already resolved or forgotten */
 
+	if (vr->deferred > 0 &&
+	    !vr->awaiting_idr) { /* the decoder is behind: this frame waits its turn, so decoding stays in order */
+		if (!defer_frame(vr, e, f->frame_id, f->ref_frame_id, f->capture_us, f->vflags, f->data, f->size))
+			mark_lost(vr, f->frame_id);
+		resolve_pending(vr);
+		return;
+	}
 	if (f->ref_frame_id == PROTO_NO_REF) {
 		decode_frame(vr, f->frame_id, f->ref_frame_id, f->capture_us, f->vflags, f->data, f->size);
 		advance_base(vr);
@@ -408,6 +467,7 @@ void vrecv_tick(struct vrecv *vr, uint64_t now_us)
 		     now_us >= e->first_seen_us + 10 * vr->cfg.giveup_us))
 			mark_lost(vr, k);
 	}
+	vr->decode_blocked = false; /* offer the waiting frames to the decoder again */
 	resolve_pending(vr);
 	advance_base(vr);
 }

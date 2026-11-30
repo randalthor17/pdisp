@@ -76,7 +76,9 @@ struct vsend {
 	uint64_t last_idr_request_us, last_idr_submit_us;
 	uint64_t last_lost_us, last_decrease_us; /* congestion memory: frames reported lost, last rate cut */
 	uint64_t rtt_us;			 /* smoothed: first packet sent to the frame being reported held */
-	uint64_t last_progress_us;		 /* when the receiver last reported seeing a newer frame than before */
+	uint64_t resolve_progress_us; /* when the receiver last resolved a frame (held or given up): the feedback loop
+					 is alive while this advances */
+	uint64_t last_progress_us;    /* when the receiver last reported seeing a newer frame than before */
 	uint32_t fb_newest;
 	bool fb_newest_set;
 };
@@ -336,6 +338,14 @@ bool vsend_must_idr(const struct vsend *vs, uint64_t now_us)
 	 * started exactly that spiral: idr 1 to 8 within seconds and a queue of 850 ms. */
 	if (vsend_queue_delay_us(vs) > 150000)
 		return false;
+	/* Late frames are not lost frames. While the receiver keeps resolving frames (decoded, or given up and
+	 * reported) the feedback loop works and the delay is decode or network latency. A keyframe is the biggest
+	 * picture there is and the slowest to decode (60 to 80 ms on the Tab S9 FE, six frames at 90 Hz): it makes the
+	 * lateness longer, which leaves more frames unresolved, which asks for another one (idr 1 to 15 in 8 s,
+	 * measured over USB, no radio involved). It is the way out only when the resolved frames have stopped
+	 * advancing: a frame the receiver never reported. */
+	if (vs->resolve_progress_us && now_us < vs->resolve_progress_us + 250000)
+		return false;
 	return vsend_unresolved(vs) > limit;
 }
 
@@ -509,6 +519,7 @@ int vsend_on_packet(struct vsend *vs, const uint8_t *pkt, size_t len, uint64_t n
 
 	/* frames the receiver has resolved since the last report: held, or given up */
 	if (vs->base_valid && (int32_t)(fb.held_base - vs->base) > 0) {
+		vs->resolve_progress_us = now_us ? now_us : 1;
 		uint32_t lost_ids[64];
 		unsigned n_lost = 0;
 		for (uint32_t id = vs->base + 1; (int32_t)(fb.held_base - id) >= 0; id++) {

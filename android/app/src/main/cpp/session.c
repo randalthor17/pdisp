@@ -16,7 +16,9 @@
 #include <poll.h>
 #include <pthread.h>
 #include <sys/system_properties.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <time.h>
@@ -102,6 +104,11 @@ struct session {
 	uint32_t lat_ready_us[1024], lat_present_us[1024];
 	unsigned n_lat;
 	uint64_t last_arrival_us;
+	uint32_t last_offered_id;
+	void *perf_session, *perf_report; /* the performance hint session of the receive thread, and its report function
+					     (NULL when unavailable) */
+	uint64_t input_busy; /* times the decoder had no free input buffer when a frame was offered (the receiver
+				offered it again later) */
 	uint32_t arrivals_us[1024];
 	unsigned n_arrivals;
 	/* where the delay is: how long each datagram waited in the kernel's socket buffer before the receive loop read
@@ -116,6 +123,10 @@ struct session {
 	unsigned pass_decode_calls;
 	uint64_t worst_decode_us, worst_drain_us; /* the same for the slowest pass of this report interval */
 	unsigned worst_decode_calls;
+	/* inside decode_cb: asking for an input buffer, copying the frame in, queueing it, and how often the decoder
+	 * was busy; this pass and the slowest one */
+	uint64_t pass_deq_us, pass_copy_us, pass_queue_us, worst_deq_us, worst_copy_us, worst_queue_us;
+	unsigned pass_busy, worst_busy;
 	/* where one pass of the loop spends its time: receive loop, control socket, drain_output, vrecv_tick, the sends
 	 * before the feedback, the feedback send, the rest; and the longest single sendto */
 	uint64_t sec_us[7], worst_sec_us[7], last_lap_us, pass_send_max_us, worst_send_max_us;
@@ -138,10 +149,11 @@ static void report_cadence(struct session *s)
 	qsort(s->intervals_us, s->n_intervals, sizeof s->intervals_us[0], cmp_u32);
 	unsigned n = s->n_intervals;
 	LOGI("CADENCE n=%u interval_ms p50=%.1f p95=%.1f p99=%.1f max=%.1f  over25=%lu over40=%lu over70=%lu  "
-	     "dropped_in_drain=%llu refused=%llu",
+	     "dropped_in_drain=%llu refused=%llu busy=%llu",
 	     n, s->intervals_us[n / 2] / 1000.0, s->intervals_us[n * 95 / 100] / 1000.0,
 	     s->intervals_us[n * 99 / 100] / 1000.0, s->intervals_us[n - 1] / 1000.0, s->over25, s->over40, s->over70,
-	     (unsigned long long)s->dropped_in_drain, (unsigned long long)s->input_refused);
+	     (unsigned long long)s->dropped_in_drain, (unsigned long long)s->input_refused,
+	     (unsigned long long)s->input_busy);
 	if (s->n_arrivals >= 10) {
 		qsort(s->arrivals_us, s->n_arrivals, sizeof s->arrivals_us[0], cmp_u32);
 		unsigned m = s->n_arrivals;
@@ -157,10 +169,15 @@ static void report_cadence(struct session *s)
 		     m, s->sockwait_us[m / 2] / 1000.0, s->sockwait_us[m * 95 / 100] / 1000.0,
 		     s->sockwait_us[m * 99 / 100] / 1000.0, s->sockwait_us[m - 1] / 1000.0, s->loops,
 		     s->work_max_us / 1000.0, s->work_over20, s->work_over50);
+	}
+	if (s->loops > 10) { /* also over USB, where there are no kernel timestamps */
 		LOGI("SLOWEST PASS %.1f ms: %.1f ms in decode_cb (%u frames; includes the draining it does while "
 		     "waiting for an input buffer), %.1f ms in drain_output",
 		     s->work_max_us / 1000.0, s->worst_decode_us / 1000.0, s->worst_decode_calls,
 		     s->worst_drain_us / 1000.0);
+		LOGI("  decode_cb split: asking for a buffer %.1f ms, copying in %.1f ms, queueing %.1f ms, busy %u "
+		     "times",
+		     s->worst_deq_us / 1000.0, s->worst_copy_us / 1000.0, s->worst_queue_us / 1000.0, s->worst_busy);
 		LOGI("  where: receive loop %.1f ms, control socket %.1f, drain_output %.1f, vrecv_tick %.1f, sends "
 		     "%.1f, feedback send %.1f, rest %.1f; longest single sendto %.1f ms",
 		     s->worst_sec_us[0] / 1000.0, s->worst_sec_us[1] / 1000.0, s->worst_sec_us[2] / 1000.0,
@@ -192,6 +209,8 @@ static void report_cadence(struct session *s)
 	s->work_max_us = 0;
 	s->worst_decode_us = s->worst_drain_us = 0;
 	s->worst_decode_calls = 0;
+	s->worst_deq_us = s->worst_copy_us = s->worst_queue_us = 0;
+	s->worst_busy = 0;
 	memset(s->worst_sec_us, 0, sizeof s->worst_sec_us);
 	s->worst_send_max_us = 0;
 	s->work_over20 = s->work_over50 = s->loops = 0;
@@ -384,7 +403,9 @@ static int decode_cb_inner(const struct vrecv_frame *f, void *user)
 	struct session *s = user;
 	if (!s->codec || atomic_load(&s->decoder_failed))
 		return -1;
-	{
+	if (f->frame_id != s->last_offered_id ||
+	    !s->last_arrival_us) { /* a frame offered again because the decoder was busy is not a new arrival */
+		s->last_offered_id = f->frame_id;
 		uint64_t t = net_now_us();
 		if (s->last_arrival_us && s->n_arrivals < 1024) {
 			uint64_t d = t - s->last_arrival_us;
@@ -392,20 +413,26 @@ static int decode_cb_inner(const struct vrecv_frame *f, void *user)
 		}
 		s->last_arrival_us = t;
 	}
-	/* A hardware decoder has only a few input buffers. Refusing a frame breaks the reference chain and costs a
-	 * keyframe, so wait a little (showing finished pictures meanwhile, which is what frees buffers) before giving
-	 * up. */
+	/* A hardware decoder has only a few input buffers. Waiting for one here blocked this thread (the one that
+	 * receives packets and sends the feedback) for about 5 ms a frame: a clump of 36 frames held it for 180 ms, the
+	 * frames behind it aged past the give-up time and counted as lost, and the PC answered with keyframes. So do
+	 * not wait: free what the decoder has finished (which is what frees buffers) and, if there is still none, say
+	 * busy. The receiver keeps the frame, in order, and offers it again on its next tick. */
+	uint64_t ta = net_now_us();
 	ssize_t idx = AMediaCodec_dequeueInputBuffer(s->codec, 0);
-	/* the first frames after start() may find the decoder still warming up: give them a lot longer than steady
-	 * state */
-	for (int i = 0, tries = s->decoded < 8 ? 60 : 6; idx < 0 && i < tries; i++) {
+	s->pass_deq_us += net_now_us() - ta;
+	if (idx < 0) {
 		drain_output(s);
-		idx = AMediaCodec_dequeueInputBuffer(s->codec, 1000);
+		ta = net_now_us();
+		idx = AMediaCodec_dequeueInputBuffer(s->codec, 0);
+		s->pass_deq_us += net_now_us() - ta;
 	}
 	if (idx < 0) {
-		s->input_refused++;
-		return -1;
+		s->input_busy++;
+		s->pass_busy++;
+		return VRECV_DECODE_BUSY;
 	}
+	ta = net_now_us();
 	size_t cap = 0;
 	uint8_t *buf = AMediaCodec_getInputBuffer(s->codec, (size_t)idx, &cap);
 	if (!buf || cap < f->size) {
@@ -413,8 +440,11 @@ static int decode_cb_inner(const struct vrecv_frame *f, void *user)
 		return -1;
 	}
 	memcpy(buf, f->data, f->size);
+	uint64_t tb = net_now_us();
+	s->pass_copy_us += tb - ta;
 	if (AMediaCodec_queueInputBuffer(s->codec, (size_t)idx, 0, f->size, f->capture_us, 0) != AMEDIA_OK)
 		return -1;
+	s->pass_queue_us += net_now_us() - tb;
 	s->in_pts[s->decoded % 64] = f->capture_us;
 	s->in_time_us[s->decoded % 64] = net_now_us();
 	s->decoded++;
@@ -574,9 +604,38 @@ static ssize_t dsend(struct session *s, int ufd, struct sec_udp *udp, const stru
 	}
 }
 
+/* Media calls (dequeue, queue, release) are IPC to the codec service, and right after the tablet has been idle each one
+ * cost about 5 ms where 0.3 ms is normal: a clump of 17 to 39 frames then took 100 to 190 ms in one pass, and the
+ * frames behind it timed out. The receive thread asks the system for what a thread with a deadline gets: a higher
+ * priority, and a performance hint session (Android 13 and newer, looked up at run time) that tells the scheduler to
+ * give it a fast core and clock. */
+typedef void *(*perf_mgr_fn)(void);
+typedef void *(*perf_create_fn)(void *, const int32_t *, size_t, int64_t);
+typedef int (*perf_report_fn)(void *, int64_t);
+
+static void boost_thread(struct session *s)
+{
+	pid_t tid = (pid_t)syscall(SYS_gettid);
+	if (setpriority(PRIO_PROCESS, (id_t)tid, -8) == 0)
+		LOGI("receive thread priority raised (nice -8)");
+	else
+		LOGI("receive thread priority not raised: %s", strerror(errno));
+	perf_mgr_fn get_mgr = (perf_mgr_fn)dlsym(RTLD_DEFAULT, "APerformanceHint_getManager");
+	perf_create_fn create = (perf_create_fn)dlsym(RTLD_DEFAULT, "APerformanceHint_createSession");
+	s->perf_report = (void *)dlsym(RTLD_DEFAULT, "APerformanceHint_reportActualWorkDuration");
+	void *mgr = get_mgr ? get_mgr() : NULL;
+	if (mgr && create && s->perf_report) {
+		int32_t ids[1] = {(int32_t)tid};
+		s->perf_session = create(
+			mgr, ids, 1, 6000000); /* a pass of the loop should take well under a frame (11 ms at 90 Hz) */
+	}
+	LOGI("performance hint session: %s", s->perf_session ? "created" : "not available");
+}
+
 static void *run(void *arg)
 {
 	struct session *s = arg;
+	boost_thread(s);
 	int cfd = -1, usb_dgram = -1;
 	struct usbmux *mux = NULL;
 	if (s->usb_fd >= 0) {
@@ -988,17 +1047,26 @@ static void *run(void *arg)
 		{ /* how long this pass took, apart from the wait in poll */
 			lap(s, 6);
 			uint64_t w = net_now_us() - now;
+			if (s->perf_session && w > 1000) /* the actual duration of the passes that did work: the
+							    scheduler sizes its boost from it */
+				((perf_report_fn)s->perf_report)(s->perf_session, (int64_t)w * 1000);
 			s->loops++;
 			if (w > s->work_max_us) {
 				s->work_max_us = w;
 				s->worst_decode_us = s->pass_decode_us;
 				s->worst_drain_us = s->pass_drain_us;
 				s->worst_decode_calls = s->pass_decode_calls;
+				s->worst_deq_us = s->pass_deq_us;
+				s->worst_copy_us = s->pass_copy_us;
+				s->worst_queue_us = s->pass_queue_us;
+				s->worst_busy = s->pass_busy;
 				memcpy(s->worst_sec_us, s->sec_us, sizeof s->sec_us);
 				s->worst_send_max_us = s->pass_send_max_us;
 			}
 			s->pass_decode_us = s->pass_drain_us = 0;
 			s->pass_decode_calls = 0;
+			s->pass_deq_us = s->pass_copy_us = s->pass_queue_us = 0;
+			s->pass_busy = 0;
 			memset(s->sec_us, 0, sizeof s->sec_us);
 			s->pass_send_max_us = 0;
 			if (w > 20000)
@@ -1021,6 +1089,12 @@ out:
 	if (atomic_load(&s->stop))
 		atomic_store(&s->end_kind, 0); /* we asked for it: the app decides what happens next */
 	close_codec(s);
+	if (s->perf_session) {
+		void (*close_fn)(void *) = (void (*)(void *))dlsym(RTLD_DEFAULT, "APerformanceHint_closeSession");
+		if (close_fn)
+			close_fn(s->perf_session);
+		s->perf_session = NULL;
+	}
 	if (vr)
 		vrecv_destroy(vr);
 	if (ufd >= 0)

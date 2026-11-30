@@ -21,7 +21,7 @@ struct vrecv_config {
 				     first), default 100 ms */
 	uint64_t nack_min_age_us; /* ask for repairs once a frame has been idle this long (no packet), default 4 ms */
 	uint64_t nack_retry_us;	  /* ask again after this long, default 15 ms */
-	unsigned max_pending;	  /* completed frames kept waiting for their reference, default 8 */
+	unsigned max_pending; /* completed frames kept waiting for their reference or for a busy decoder, default 32 */
 };
 
 struct vrecv_frame {
@@ -32,9 +32,13 @@ struct vrecv_frame {
 	size_t size;
 };
 
+#define VRECV_DECODE_BUSY 1
+
 struct vrecv_callbacks {
-	/* Decode and present this frame. Return 0 on success; non-zero means the decoder failed and an IDR is needed.
-	 */
+	/* Decode and present this frame. Return 0 on success; VRECV_DECODE_BUSY when the decoder cannot take it right
+	 * now (the receiver keeps the frame, offers it again on the next ticks, and holds every later frame behind it,
+	 * so the decoder always sees them in order and the caller never has to wait); a negative value when the decoder
+	 * failed and an IDR is needed. */
 	int (*decode)(const struct vrecv_frame *frame, void *user);
 	void *user;
 };

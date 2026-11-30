@@ -318,3 +318,30 @@ radio), a ramping pacer that spreads the first burst, smaller keyframes (VBV), a
 The phone's diagnostics stay in the app: `SOCKWAIT`, `SLOWEST PASS` and its `where:` line are in the 5-second log (tag `pdisp`); the daemon logs the cause of each
 keyframe, the largest picture per interval and the rate it really sends. `tests/bench_decode.sh` and the `--es bench` extras (`docs/app.md`) reproduce the decoder
 runs.
+
+### The 90 Hz pointer case over USB, and what it showed (2026-12-01)
+
+The same wiggle after a still stretch fails over the USB cable too, so it is not the Wi-Fi. That moved the search to the tablet. Findings, each from a real
+run with the pointer wiggled by hand:
+
+- **The phone's receive thread stalls at the onset.** Over USB the slowest pass of the loop was 196 to 203 ms, with 178 to 185 ms of it inside `decode_cb`
+  handling 36 to 39 frames at once, about 5 ms a frame. The split of a slow pass (105 ms, 17 frames): `queueInputBuffer` 36 ms, asking for a buffer 10 ms, copying
+  7 ms, `drain_output` 46 ms, the decoder never busy. Each call into the codec is IPC to the codec service and costs about 5 ms a frame right after the tablet
+  has been idle (0.3 ms is normal), even in calm passes at 60 Hz `queueInputBuffer` costs 2 to 5 ms. At 90 Hz that is half of the thread's time before
+  anything goes wrong. Frames that wait past the 100 ms give-up time are counted lost.
+- **The PC made it worse with keyframes.** A keyframe is 254 KB and took the tablet 60 to 80 ms to decode (six frames at 90 Hz). The PC forced one when more than
+  about 27 frames were unresolved, which is what lateness looks like, so lateness was answered with the one picture that adds the most (idr 1 to 15 within 8 s).
+  `vsend_must_idr` now asks only when the receiver has stopped resolving frames for 250 ms (`resolve_progress_us`; `tests/test_stream.c`,
+  "late frames are not answered with a keyframe"). Over USB the keyframes forced by unresolved frames dropped from 9 to 0 in a 12 s run.
+- **Changes made on the phone.** `decode_cb` no longer waits for a decoder input buffer: it returns `VRECV_DECODE_BUSY` and the receiver keeps the frame, in
+  order, and offers it again on its next tick (`proto/vrecv.c`, tested with a decoder that takes one frame per 6 ms, also with 2% loss). The receive thread runs
+  at nice -8 and has an ADPF performance hint session. Together they removed the stall from the first 2 s of the wiggle (lost 0 and a delay of 10 to 20 ms in
+  the first ticks, where it was 19 lost and 266 ms).
+- **Still failing.** After those first ticks the stream falls behind again (lost 33 to 69 per 2 s, the phone's delay about 125 ms, 52 to 66 pictures a second
+  presented with about 30 a second dropped "to catch up"), and the daemon steps down to 60 Hz about 3 to 6 s after the pointer starts moving.
+- **Ruled out in this round:** the panel (SurfaceFlinger's active mode stayed at 90 Hz for the whole wiggle and changed to 60 only after the step-down), the radio
+  (same failure over USB), refinement, keepalive traffic, the decoder's throughput.
+
+So 90 Hz holds under sustained motion and with a steady pointer, and falls back to 60 Hz within seconds when the pointer starts moving after a still screen on this
+tablet. The remaining suspect is the phone's per-frame cost of feeding the codec (about 5 ms) on a thread that is also receiving and acknowledging; the next step
+would be to move the codec feeding and draining to its own thread so that receiving and feedback never wait on codec IPC. Not done.

@@ -179,6 +179,9 @@ struct sim {
 	uint64_t dpb_hash[MAXFRAMES];
 	uint64_t warmup_us;
 	bool decoder_broken; /* test hook: make the decoder fail once */
+	uint64_t busy_gap_us,
+		last_accept_us; /* a decoder that takes one frame per busy_gap_us and says busy in between */
+	bool accepted_any;
 };
 
 static void cb_invalidate(uint32_t lost, void *u)
@@ -198,10 +201,14 @@ static void cb_need_idr(void *u)
 static int cb_decode(const struct vrecv_frame *f, void *u)
 {
 	struct sim *s = u;
+	if (s->busy_gap_us && s->accepted_any && s->now < s->last_accept_us + s->busy_gap_us)
+		return VRECV_DECODE_BUSY; /* the receiver keeps the frame and offers it again */
 	if (s->decoder_broken) {
 		s->decoder_broken = false;
 		return -1;
 	}
+	s->accepted_any = true;
+	s->last_accept_us = s->now;
 	if (f->size < PAYLOAD_HDR || f->frame_id >= MAXFRAMES) {
 		s->m.corrupt++;
 		return 0;
@@ -317,6 +324,7 @@ struct scenario {
 	uint64_t source_stop_us;	      /* stop producing frames (static screen), 0 = never */
 	uint64_t probe_us;		      /* record the first display at or after this time */
 	uint64_t decoder_break_us;	      /* make the decoder fail once at this time */
+	uint64_t busy_gap_us;		      /* the decoder takes one frame per this long, and says busy in between */
 };
 
 static struct sim *run(const struct scenario *sc)
@@ -338,6 +346,7 @@ static struct sim *run(const struct scenario *sc)
 	s->rev.delay_us = sc->rev_delay_us;
 	s->rev.loss_g = s->rev.loss_b = sc->rev_loss;
 	s->warmup_us = sc->warmup_us;
+	s->busy_gap_us = sc->busy_gap_us;
 	s->m.probe_us = sc->probe_us;
 
 	struct vsend_config vc = {.session_id = 0x1234abcd,
@@ -595,6 +604,36 @@ static void test_decoder_error(void)
 	destroy(s);
 }
 
+/* A decoder that is busy between frames (the phone's has a few input buffers and frees them as it goes): the receiver
+ * keeps the frames, in order, and offers them again. Nothing is lost, nothing decodes out of order (the model decoder
+ * checks every reference), no keyframe is needed. */
+static void test_busy_decoder(void)
+{
+	printf("  a busy decoder: ");
+	struct scenario sc = base("decoder takes one frame per 6 ms", 11);
+	sc.busy_gap_us = 6000;
+	struct sim *s = run(&sc);
+	report(sc.name, s, frames_in(&sc));
+	CHECK(s->m.corrupt == 0);
+	CHECK(s->m.displayed >= frames_in(&sc) * 0.99);
+	CHECK(s->m.idr_sent == 1);
+	CHECK(s->m.max_gap_us < 40000);
+	destroy(s);
+
+	/* the same with 2% loss and jitter: references are missing and frames wait for them as well as for the decoder
+	 */
+	struct scenario lossy = base("busy decoder with 2% loss", 12);
+	lossy.busy_gap_us = 6000;
+	lossy.fwd_delay_us = 8000;
+	lossy.fwd_jitter_us = 8000;
+	lossy.loss_g = lossy.loss_b = 0.02;
+	s = run(&lossy);
+	report(lossy.name, s, frames_in(&lossy));
+	CHECK(s->m.corrupt == 0);
+	CHECK(s->m.displayed >= frames_in(&lossy) * 0.9);
+	destroy(s);
+}
+
 /* The PC numbers every datagram it sends in one sequence (video, keepalives, input acknowledgements). A receiver that
  * is not shown the acknowledgements sees gaps and reports loss, which once made the PC cut the bitrate whenever the
  * phone was touched. */
@@ -734,6 +773,68 @@ static void test_light_stream_loss(void)
 	printf("target after 7 s of 40%% loss: %u kbit/s (0.5 Mbit/s sent), %u kbit/s (20 Mbit/s sent)\n", light, busy);
 }
 
+/* Late frames are not lost frames: a receiver that resolves frames more slowly than the source makes them (a slow
+ * decoder behind a keyframe) leaves many frames unresolved, but while it keeps resolving them no keyframe is asked for
+ * (a keyframe is the slowest picture to decode and made it worse); a receiver that stops resolving frames while newer
+ * ones still arrive is the case a keyframe is for. */
+static void send_resolution(struct vsend *vs, uint32_t seq, uint32_t newest, uint32_t held_base, uint64_t now)
+{
+	struct proto_feedback fb;
+	memset(&fb, 0, sizeof fb);
+	fb.newest_frame_id = newest;
+	fb.held_base = held_base;
+	fb.held_bitmap = ~0ull; /* every frame up to held_base was decoded */
+	uint8_t pkt[256];
+	struct proto_pkt_hdr h = {.session_id = 0x1234abcd, .type = PROTO_PKT_FEEDBACK, .seq = seq};
+	int a = proto_pkt_hdr_write(&h, pkt, sizeof pkt);
+	int b = proto_feedback_encode(&fb, pkt + a, sizeof pkt - (size_t)a);
+	CHECK(a > 0 && b > 0);
+	CHECK(vsend_on_packet(vs, pkt, (size_t)(a + b), now) == 0);
+}
+
+static void test_late_frames_need_no_keyframe(void)
+{
+	printf("  late frames are not answered with a keyframe: ");
+	struct vsend_config vc = {.session_id = 0x1234abcd,
+				  .bitrate_kbps = 20000,
+				  .max_bitrate_kbps = 40000,
+				  .min_bitrate_kbps = 1500,
+				  .frame_interval_us = 11111};
+	struct vsend_callbacks vcb = {0};
+	struct vsend *vs = vsend_create(&vc, &vcb);
+	uint8_t data[1200], pk[2048];
+	memset(data, 0x33, sizeof data);
+	uint64_t now = 1000000;
+	uint32_t held = 0, seq = 0;
+	unsigned asked_while_resolving = 0, asked_when_stalled = 0, max_unresolved = 0;
+	for (uint32_t id = 1; id <= 160; id++, now += 11111) {
+		CHECK(vsend_submit(vs, id, id == 1 ? PROTO_NO_REF : id - 1, now, id == 1 ? PROTO_VFLAG_IDR : 0, data,
+				   sizeof data, now) == 0);
+		while (vsend_next_packet(vs, now + 1000000, pk, sizeof pk) > 0) {
+		}
+		if (id % 2 == 0) { /* a report every 22 ms */
+			if (id <= 90)
+				held += 1; /* resolving one frame per report: half the source rate, so the backlog grows
+					      to 45 frames (500 ms) */
+			send_resolution(vs, seq++, id, held ? held : 1,
+					now); /* (held_base 1 first: the receiver's first frame) */
+		}
+		if (vsend_unresolved(vs) > max_unresolved)
+			max_unresolved = vsend_unresolved(vs);
+		bool ask = vsend_must_idr(vs, now);
+		if (id <= 90 && ask)
+			asked_while_resolving++;
+		if (id > 90 && ask)
+			asked_when_stalled++;
+	}
+	vsend_destroy(vs);
+	CHECK(max_unresolved > 27); /* beyond the old limit, so the old rule would have asked */
+	CHECK(asked_while_resolving == 0);
+	CHECK(asked_when_stalled > 0);
+	printf("backlog up to %u frames: %u keyframes asked while the receiver kept resolving, %u once it stopped\n",
+	       max_unresolved, asked_while_resolving, asked_when_stalled);
+}
+
 static void test_phone_slow(void)
 {
 	printf("  a slow phone is not mistaken for a slow network: ");
@@ -791,8 +892,10 @@ int main(void)
 	test_lost_final_frame();
 	test_lossy_feedback();
 	test_decoder_error();
+	test_busy_decoder();
 	test_ack_accounting();
 	test_phone_slow();
+	test_late_frames_need_no_keyframe();
 	test_light_stream();
 	test_light_stream_loss();
 	test_presented_counters();
