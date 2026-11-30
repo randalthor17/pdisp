@@ -8,26 +8,35 @@
 #include <string.h>
 
 static int failures;
-#define CHECK(cond)                                                                                  \
-	do {                                                                                         \
-		if (!(cond)) {                                                                       \
-			fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond);     \
-			failures++;                                                                  \
-		}                                                                                    \
+#define CHECK(cond)                                                                                                    \
+	do {                                                                                                           \
+		if (!(cond)) {                                                                                         \
+			fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond);                       \
+			failures++;                                                                                    \
+		}                                                                                                      \
 	} while (0)
 
 static struct edid_params base_params(void)
 {
-	struct edid_params p = { .width = 2304, .height = 1440, .refresh_mhz = 90000, .mm_width = 234, .mm_height = 150,
-				 .pnp_id = "PDI", .product_code = 0x0102, .serial = 0xdeadbeef, .name = "pdisp-tablet",
-				 .serial_text = "PDISP0001", .year = 2026 };
+	struct edid_params p = {.width = 2304,
+				.height = 1440,
+				.refresh_mhz = 90000,
+				.mm_width = 234,
+				.mm_height = 150,
+				.pnp_id = "PDI",
+				.product_code = 0x0102,
+				.serial = 0xdeadbeef,
+				.name = "pdisp-tablet",
+				.serial_text = "PDISP0001",
+				.year = 2026};
 	return p;
 }
 
 static int checksum_ok(const uint8_t *e)
 {
 	unsigned sum = 0;
-	for (int i = 0; i < EDID_SIZE; i++) sum += e[i];
+	for (int i = 0; i < EDID_SIZE; i++)
+		sum += e[i];
 	return (sum & 0xff) == 0;
 }
 
@@ -36,7 +45,7 @@ static void test_fixed_fields(void)
 	struct edid_params p = base_params();
 	uint8_t e[EDID_SIZE];
 	CHECK(edid_generate(&p, e) == 0);
-	static const uint8_t hdr[8] = { 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0 };
+	static const uint8_t hdr[8] = {0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0};
 	CHECK(memcmp(e, hdr, 8) == 0);
 	CHECK(checksum_ok(e));
 
@@ -47,15 +56,17 @@ static void test_fixed_fields(void)
 	CHECK((uint32_t)(e[12] | e[13] << 8 | e[14] << 16 | (uint32_t)e[15] << 24) == 0xdeadbeef);
 	CHECK(e[17] == 2026 - 1990);
 	CHECK(e[18] == 1 && e[19] == 4);
-	CHECK(e[20] & 0x80); /* digital */
+	CHECK(e[20] & 0x80);		   /* digital */
 	CHECK(e[21] == 23 && e[22] == 15); /* 234x150 mm rounds to 23x15 cm: niri reads these */
 }
 
 static void test_timing_decode(void)
 {
-	static const struct { unsigned w, h, mhz; } modes[] = {
-		{ 2400, 1080, 60000 }, { 2304, 1440, 90000 }, { 1920, 1080, 60000 }, { 1280, 800, 60000 },
-		{ 2560, 1600, 120000 }, { 1080, 2400, 119880 }, { 3840, 2160, 60000 }, { 1080, 2400, 144000 },
+	static const struct {
+		unsigned w, h, mhz;
+	} modes[] = {
+		{2400, 1080, 60000},  {2304, 1440, 90000},  {1920, 1080, 60000}, {1280, 800, 60000},
+		{2560, 1600, 120000}, {1080, 2400, 119880}, {3840, 2160, 60000}, {1080, 2400, 144000},
 	};
 	for (size_t i = 0; i < sizeof modes / sizeof *modes; i++) {
 		struct edid_params p = base_params();
@@ -118,21 +129,53 @@ static void test_rejects_bad_input(void)
 	memcpy(before, e, sizeof e);
 
 	struct edid_params p = base_params();
-	p.width = 5000; CHECK(edid_generate(&p, e) == -EINVAL);
-	p = base_params(); p.width = 32; CHECK(edid_generate(&p, e) == -EINVAL);
-	p = base_params(); p.refresh_mhz = 10000; CHECK(edid_generate(&p, e) == -EINVAL);
-	p = base_params(); p.refresh_mhz = 400000; CHECK(edid_generate(&p, e) == -EINVAL);
-	p = base_params(); p.mm_width = 0; CHECK(edid_generate(&p, e) == -EINVAL);
-	p = base_params(); p.mm_height = 5000; CHECK(edid_generate(&p, e) == -EINVAL);
-	p = base_params(); p.pnp_id[0] = 'a'; CHECK(edid_generate(&p, e) == -EINVAL);
-	p = base_params(); p.pnp_id[1] = '1'; CHECK(edid_generate(&p, e) == -EINVAL);
-	p = base_params(); p.name[0] = '\0'; CHECK(edid_generate(&p, e) == -EINVAL);
-	p = base_params(); memset(p.name, 'x', EDID_TEXT_MAX); p.name[EDID_TEXT_MAX] = 'x'; CHECK(edid_generate(&p, e) == -EINVAL);
-	p = base_params(); p.serial_text[0] = '\n'; CHECK(edid_generate(&p, e) == -EINVAL);
-	p = base_params(); p.year = 1985; CHECK(edid_generate(&p, e) == -EINVAL);
+	p.width = 5000;
+	CHECK(edid_generate(&p, e) == -EINVAL);
+	p = base_params();
+	p.width = 32;
+	CHECK(edid_generate(&p, e) == -EINVAL);
+	p = base_params();
+	p.refresh_mhz = 10000;
+	CHECK(edid_generate(&p, e) == -EINVAL);
+	p = base_params();
+	p.refresh_mhz = 400000;
+	CHECK(edid_generate(&p, e) == -EINVAL);
+	p = base_params();
+	p.mm_width = 0;
+	CHECK(edid_generate(&p, e) == -EINVAL);
+	p = base_params();
+	p.mm_height = 5000;
+	CHECK(edid_generate(&p, e) == -EINVAL);
+	p = base_params();
+	p.pnp_id[0] = 'a';
+	CHECK(edid_generate(&p, e) == -EINVAL);
+	p = base_params();
+	p.pnp_id[1] = '1';
+	CHECK(edid_generate(&p, e) == -EINVAL);
+	p = base_params();
+	p.name[0] = '\0';
+	CHECK(edid_generate(&p, e) == -EINVAL);
+	p = base_params();
+	memset(p.name, 'x', EDID_TEXT_MAX);
+	p.name[EDID_TEXT_MAX] = 'x';
+	CHECK(edid_generate(&p, e) == -EINVAL);
+	p = base_params();
+	p.serial_text[0] = '\n';
+	CHECK(edid_generate(&p, e) == -EINVAL);
+	p = base_params();
+	p.year = 1985;
+	CHECK(edid_generate(&p, e) == -EINVAL);
 	/* a pixel clock above 655.35 MHz cannot be encoded in one detailed timing (would need an extension block) */
-	p = base_params(); p.width = 4095; p.height = 4095; p.refresh_mhz = 120000; CHECK(edid_generate(&p, e) == -EINVAL);
-	p = base_params(); p.width = 2960; p.height = 1848; p.refresh_mhz = 120000; CHECK(edid_generate(&p, e) == -EINVAL);
+	p = base_params();
+	p.width = 4095;
+	p.height = 4095;
+	p.refresh_mhz = 120000;
+	CHECK(edid_generate(&p, e) == -EINVAL);
+	p = base_params();
+	p.width = 2960;
+	p.height = 1848;
+	p.refresh_mhz = 120000;
+	CHECK(edid_generate(&p, e) == -EINVAL);
 
 	CHECK(memcmp(e, before, sizeof e) == 0); /* nothing written on failure */
 }

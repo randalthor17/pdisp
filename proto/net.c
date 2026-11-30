@@ -43,10 +43,12 @@ void net_tune_udp(int fd)
 int net_tcp_listen(unsigned port)
 {
 	int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-	if (fd < 0) return -errno;
+	if (fd < 0)
+		return -errno;
 	int one = 1;
 	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = htonl(INADDR_ANY) };
+	struct sockaddr_in a = {
+		.sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = htonl(INADDR_ANY)};
 	if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0 || listen(fd, 1) < 0) {
 		int e = errno;
 		close(fd);
@@ -59,12 +61,14 @@ int net_tcp_connect(const char *host, unsigned port)
 {
 	char p[16];
 	snprintf(p, sizeof p, "%u", port);
-	struct addrinfo hints = { .ai_family = AF_INET, .ai_socktype = SOCK_STREAM }, *res;
-	if (getaddrinfo(host, p, &hints, &res) != 0) return -EHOSTUNREACH;
+	struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *res;
+	if (getaddrinfo(host, p, &hints, &res) != 0)
+		return -EHOSTUNREACH;
 	int fd = socket(res->ai_family, res->ai_socktype | SOCK_CLOEXEC, 0);
 	if (fd < 0 || connect(fd, res->ai_addr, res->ai_addrlen) < 0) {
 		int e = errno;
-		if (fd >= 0) close(fd);
+		if (fd >= 0)
+			close(fd);
 		freeaddrinfo(res);
 		return -e;
 	}
@@ -73,30 +77,53 @@ int net_tcp_connect(const char *host, unsigned port)
 	return fd;
 }
 
-/* Connects like net_tcp_connect, but in 100 ms steps: gives up with -ECANCELED as soon as `cancelled(user)` is true and with -ETIMEDOUT after
- * timeout_ms. A blocking connect to an address that does not answer holds its caller for a minute or more. */
+/* Connects like net_tcp_connect, but in 100 ms steps: gives up with -ECANCELED as soon as `cancelled(user)` is true and
+ * with -ETIMEDOUT after timeout_ms. A blocking connect to an address that does not answer holds its caller for a minute
+ * or more. */
 int net_tcp_connect_cancellable(const char *host, unsigned port, int timeout_ms, bool (*cancelled)(void *), void *user)
 {
 	char p[16];
 	snprintf(p, sizeof p, "%u", port);
-	struct addrinfo hints = { .ai_family = AF_INET, .ai_socktype = SOCK_STREAM }, *res;
-	if (getaddrinfo(host, p, &hints, &res) != 0) return -EHOSTUNREACH;
+	struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *res;
+	if (getaddrinfo(host, p, &hints, &res) != 0)
+		return -EHOSTUNREACH;
 	int fd = socket(res->ai_family, res->ai_socktype | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-	if (fd < 0) { int e = errno; freeaddrinfo(res); return -e; }
+	if (fd < 0) {
+		int e = errno;
+		freeaddrinfo(res);
+		return -e;
+	}
 	int rc = connect(fd, res->ai_addr, res->ai_addrlen);
 	freeaddrinfo(res);
-	if (rc < 0 && errno != EINPROGRESS) { int e = errno; close(fd); return -e; }
+	if (rc < 0 && errno != EINPROGRESS) {
+		int e = errno;
+		close(fd);
+		return -e;
+	}
 	for (int waited = 0; rc < 0; waited += 100) {
-		if (cancelled && cancelled(user)) { close(fd); return -ECANCELED; }
-		if (waited >= timeout_ms) { close(fd); return -ETIMEDOUT; }
-		struct pollfd pf = { .fd = fd, .events = POLLOUT };
+		if (cancelled && cancelled(user)) {
+			close(fd);
+			return -ECANCELED;
+		}
+		if (waited >= timeout_ms) {
+			close(fd);
+			return -ETIMEDOUT;
+		}
+		struct pollfd pf = {.fd = fd, .events = POLLOUT};
 		int r = poll(&pf, 1, 100);
-		if (r < 0 && errno != EINTR) { int e = errno; close(fd); return -e; }
+		if (r < 0 && errno != EINTR) {
+			int e = errno;
+			close(fd);
+			return -e;
+		}
 		if (r > 0) {
 			int err = 0;
 			socklen_t l = sizeof err;
 			getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &l);
-			if (err) { close(fd); return -err; }
+			if (err) {
+				close(fd);
+				return -err;
+			}
 			break;
 		}
 	}
@@ -109,8 +136,10 @@ int net_tcp_connect_cancellable(const char *host, unsigned port, int timeout_ms,
 int net_udp_bind(unsigned port)
 {
 	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-	if (fd < 0) return -errno;
-	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = htonl(INADDR_ANY) };
+	if (fd < 0)
+		return -errno;
+	struct sockaddr_in a = {
+		.sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = htonl(INADDR_ANY)};
 	if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0) {
 		int e = errno;
 		close(fd);
@@ -128,9 +157,13 @@ void net_ctl_init(struct net_ctl *c, int fd)
 
 void net_ctl_close(struct net_ctl *c)
 {
-	if (c->fd >= 0) close(c->fd);
+	if (c->fd >= 0)
+		close(c->fd);
 	free(c->buf);
-	if (c->pbuf) { pc_wipe(c->pbuf, c->pcap); free(c->pbuf); }
+	if (c->pbuf) {
+		pc_wipe(c->pbuf, c->pcap);
+		free(c->pbuf);
+	}
 	pc_wipe(c, sizeof *c);
 	c->fd = -1;
 }
@@ -150,16 +183,26 @@ void net_ctl_secure(struct net_ctl *c, const uint8_t send_key[PC_KEY_LEN], const
 int net_ctl_send(struct net_ctl *c, uint16_t type, const uint8_t *payload, size_t len)
 {
 	uint8_t *frame = malloc(len + 8);
-	if (!frame) return -ENOMEM;
+	if (!frame)
+		return -ENOMEM;
 	int n = proto_ctl_frame_write(type, payload, len, frame, len + 8);
-	if (n < 0) { free(frame); return n; }
+	if (n < 0) {
+		free(frame);
+		return n;
+	}
 	if (c->secure) { /* the whole plain frame becomes the plaintext of one secure frame */
 		uint8_t *sealed = malloc((size_t)n + 4 + PC_TAG_LEN);
-		if (!sealed) { free(frame); return -ENOMEM; }
+		if (!sealed) {
+			free(frame);
+			return -ENOMEM;
+		}
 		int sn = sec_ctl_seal(&c->tx, frame, (size_t)n, sealed, (size_t)n + 4 + PC_TAG_LEN);
 		pc_wipe(frame, (size_t)n);
 		free(frame);
-		if (sn < 0) { free(sealed); return sn; }
+		if (sn < 0) {
+			free(sealed);
+			return sn;
+		}
 		frame = sealed;
 		n = sn;
 	}
@@ -167,7 +210,8 @@ int net_ctl_send(struct net_ctl *c, uint16_t type, const uint8_t *payload, size_
 	while (off < (size_t)n) {
 		ssize_t w = send(c->fd, frame + off, (size_t)n - off, MSG_NOSIGNAL);
 		if (w < 0) {
-			if (errno == EINTR) continue;
+			if (errno == EINTR)
+				continue;
 			int e = errno;
 			free(frame);
 			return -e;
@@ -190,18 +234,25 @@ int net_ctl_recv(struct net_ctl *c, uint16_t *type, const uint8_t **payload, siz
 	}
 	for (;;) {
 		int n = proto_ctl_frame_parse(*fb, *flen, type, payload, len);
-		if (n < 0) return -EINVAL;
-		if (n > 0) { *fcons = (size_t)n; return 1; }
+		if (n < 0)
+			return -EINVAL;
+		if (n > 0) {
+			*fcons = (size_t)n;
+			return 1;
+		}
 
 		if (c->secure) { /* decrypt every complete secure frame that has arrived */
-			if (c->sec_err) return c->sec_err;
+			if (c->sec_err)
+				return c->sec_err;
 			int progress = 0;
 			for (;;) {
 				if (c->pcap - c->plen < 65536) {
 					size_t nc = c->pcap ? c->pcap * 2 : 131072;
-					while (nc - c->plen < 65536) nc *= 2;
+					while (nc - c->plen < 65536)
+						nc *= 2;
 					uint8_t *nb = realloc(c->pbuf, nc);
-					if (!nb) return -ENOMEM;
+					if (!nb)
+						return -ENOMEM;
 					c->pbuf = nb;
 					c->pcap = nc;
 				}
@@ -210,42 +261,60 @@ int net_ctl_recv(struct net_ctl *c, uint16_t *type, const uint8_t **payload, siz
 				if (r == -ENOSPC) { /* a big frame: make room for it */
 					size_t nc = c->pcap * 2;
 					uint8_t *nb = realloc(c->pbuf, nc);
-					if (!nb || nc > SEC_CTL_MAX_PLAIN * 4) return -ENOMEM;
+					if (!nb || nc > SEC_CTL_MAX_PLAIN * 4)
+						return -ENOMEM;
 					c->pbuf = nb;
 					c->pcap = nc;
 					continue;
 				}
-				if (r < 0) { /* -EBADMSG or -EMSGSIZE: forged, replayed, reordered or truncated: the connection is finished, but
-					      * frames that authenticated before this one are still delivered first */
+				if (r < 0) { /* -EBADMSG or -EMSGSIZE: forged, replayed, reordered or truncated: the
+					      * connection is finished, but frames that authenticated before this one
+					      * are still delivered first */
 					c->sec_err = r;
-					if (progress) break;
+					if (progress)
+						break;
 					return r;
 				}
-				if (r == 0) break;
+				if (r == 0)
+					break;
 				c->plen += pl;
 				memmove(c->buf, c->buf + r, c->len - (size_t)r);
 				c->len -= (size_t)r;
 				progress = 1;
 			}
-			if (progress) continue;
+			if (progress)
+				continue;
 		}
-		if (c->secure && c->sec_err) return c->sec_err;
+		if (c->secure && c->sec_err)
+			return c->sec_err;
 
-		struct pollfd p = { .fd = c->fd, .events = POLLIN };
+		struct pollfd p = {.fd = c->fd, .events = POLLIN};
 		int r = poll(&p, 1, timeout_ms);
-		if (r < 0) { if (errno == EINTR) continue; return -errno; }
-		if (r == 0) return 0;
+		if (r < 0) {
+			if (errno == EINTR)
+				continue;
+			return -errno;
+		}
+		if (r == 0)
+			return 0;
 		if (c->len + 4096 > c->cap) {
 			size_t nc = c->cap ? c->cap * 2 : 8192;
 			uint8_t *nb = realloc(c->buf, nc);
-			if (!nb) return -ENOMEM;
+			if (!nb)
+				return -ENOMEM;
 			c->buf = nb;
 			c->cap = nc;
 		}
 		ssize_t got = recv(c->fd, c->buf + c->len, c->cap - c->len, 0);
-		if (got == 0) return -ECONNRESET;
-		if (got < 0) { if (errno == EINTR || errno == EAGAIN) continue; return -errno; }
+		if (got == 0)
+			return -ECONNRESET;
+		if (got < 0) {
+			if (errno == EINTR || errno == EAGAIN)
+				continue;
+			return -errno;
+		}
 		c->len += (size_t)got;
-		if (!c->secure && c->len > PROTO_MAX_CTL_PAYLOAD + 16) return -EMSGSIZE; /* (secure frames are bounded by sec_ctl_open) */
+		if (!c->secure && c->len > PROTO_MAX_CTL_PAYLOAD + 16)
+			return -EMSGSIZE; /* (secure frames are bounded by sec_ctl_open) */
 	}
 }

@@ -15,9 +15,10 @@ struct entry {
 	bool used;
 	uint32_t id;
 	uint8_t st;
-	bool seen_packet;           /* at least one packet of the frame arrived */
+	bool seen_packet; /* at least one packet of the frame arrived */
 	bool nacked;
-	uint64_t first_seen_us, last_packet_us, last_nack_us; /* last_packet_us: the newest packet of this frame (it keeps arriving while a large frame is sent) */
+	uint64_t first_seen_us, last_packet_us, last_nack_us; /* last_packet_us: the newest packet of this frame (it
+								 keeps arriving while a large frame is sent) */
 	/* a frame that completed but waits for its reference */
 	uint8_t *pend;
 	size_t pend_size;
@@ -44,11 +45,11 @@ struct vrecv {
 	struct vrecv_stats st;
 	struct vrx *rx;
 	struct entry ring[RING];
-	uint32_t base, newest;   /* frames up to `base` are resolved; `newest` is the highest id known to exist */
+	uint32_t base, newest; /* frames up to `base` are resolved; `newest` is the highest id known to exist */
 	bool started;
-	bool awaiting_idr;       /* nothing can be decoded until an IDR arrives */
-	bool decoder_error;      /* report need_idr until one is decoded */
-	uint16_t decode_ms_x10;  /* the phone's decode latency, sent in the feedback */
+	bool awaiting_idr;	/* nothing can be decoded until an IDR arrives */
+	bool decoder_error;	/* report need_idr until one is decoded */
+	uint16_t decode_ms_x10; /* the phone's decode latency, sent in the feedback */
 	unsigned pending;
 	uint64_t seq_out;
 
@@ -56,7 +57,8 @@ struct vrecv {
 	uint64_t highest_seq, prev_highest_seq, got_in_interval, bytes_in_interval, last_fb_us;
 	bool have_seq;
 	bool owd_base_set;
-	uint32_t owd_base; /* first (arrival - send_us) difference: later samples are relative to it, so clocks need not agree */
+	uint32_t owd_base; /* first (arrival - send_us) difference: later samples are relative to it, so clocks need not
+			      agree */
 	struct owd samples[OWD_SAMPLES];
 	unsigned n_samples;
 	struct min_bucket buckets[MIN_BUCKETS];
@@ -65,16 +67,26 @@ struct vrecv {
 struct vrecv *vrecv_create(const struct vrecv_config *cfg, const struct vrecv_callbacks *cb)
 {
 	struct vrecv *vr = calloc(1, sizeof *vr);
-	if (!vr) return NULL;
+	if (!vr)
+		return NULL;
 	vr->cfg = *cfg;
-	if (cb) vr->cb = *cb;
-	if (!vr->cfg.shard_size) vr->cfg.shard_size = 1200;
-	if (!vr->cfg.giveup_us) vr->cfg.giveup_us = 100000;
-	if (!vr->cfg.nack_min_age_us) vr->cfg.nack_min_age_us = 4000;
-	if (!vr->cfg.nack_retry_us) vr->cfg.nack_retry_us = 15000;
-	if (!vr->cfg.max_pending) vr->cfg.max_pending = 8;
+	if (cb)
+		vr->cb = *cb;
+	if (!vr->cfg.shard_size)
+		vr->cfg.shard_size = 1200;
+	if (!vr->cfg.giveup_us)
+		vr->cfg.giveup_us = 100000;
+	if (!vr->cfg.nack_min_age_us)
+		vr->cfg.nack_min_age_us = 4000;
+	if (!vr->cfg.nack_retry_us)
+		vr->cfg.nack_retry_us = 15000;
+	if (!vr->cfg.max_pending)
+		vr->cfg.max_pending = 8;
 	vr->rx = vrx_create(vr->cfg.shard_size);
-	if (!vr->rx) { free(vr); return NULL; }
+	if (!vr->rx) {
+		free(vr);
+		return NULL;
+	}
 	vr->awaiting_idr = true;
 	return vr;
 }
@@ -87,8 +99,10 @@ static void entry_clear(struct entry *e)
 
 void vrecv_destroy(struct vrecv *vr)
 {
-	if (!vr) return;
-	for (int i = 0; i < RING; i++) free(vr->ring[i].pend);
+	if (!vr)
+		return;
+	for (int i = 0; i < RING; i++)
+		free(vr->ring[i].pend);
 	vrx_destroy(vr->rx);
 	free(vr);
 }
@@ -96,7 +110,8 @@ void vrecv_destroy(struct vrecv *vr)
 void vrecv_set_epoch(struct vrecv *vr, uint8_t epoch)
 {
 	vrx_set_epoch(vr->rx, epoch);
-	for (int i = 0; i < RING; i++) entry_clear(&vr->ring[i]);
+	for (int i = 0; i < RING; i++)
+		entry_clear(&vr->ring[i]);
 	vr->started = false;
 	vr->awaiting_idr = true;
 	vr->pending = 0;
@@ -108,9 +123,15 @@ void vrecv_set_epoch(struct vrecv *vr, uint8_t epoch)
 	memset(vr->buckets, 0, sizeof vr->buckets);
 }
 
-const struct vrecv_stats *vrecv_stats(const struct vrecv *vr) { return &vr->st; }
+const struct vrecv_stats *vrecv_stats(const struct vrecv *vr)
+{
+	return &vr->st;
+}
 
-static struct entry *ent(struct vrecv *vr, uint32_t id) { return &vr->ring[id % RING]; }
+static struct entry *ent(struct vrecv *vr, uint32_t id)
+{
+	return &vr->ring[id % RING];
+}
 
 static struct entry *ensure_entry(struct vrecv *vr, uint32_t id, uint64_t now_us)
 {
@@ -129,11 +150,13 @@ static struct entry *ensure_entry(struct vrecv *vr, uint32_t id, uint64_t now_us
 static uint8_t state_of(struct vrecv *vr, uint32_t id)
 {
 	if ((int32_t)(vr->base - id) >= 0) { /* in the resolved region */
-		if ((int32_t)(vr->base - id) >= RING - 8) return FS_LOST;
+		if ((int32_t)(vr->base - id) >= RING - 8)
+			return FS_LOST;
 		struct entry *e = ent(vr, id);
 		return e->used && e->id == id ? e->st : FS_LOST;
 	}
-	if ((int32_t)(id - vr->newest) > 0) return FS_UNKNOWN;
+	if ((int32_t)(id - vr->newest) > 0)
+		return FS_UNKNOWN;
 	struct entry *e = ent(vr, id);
 	return e->used && e->id == id ? e->st : FS_UNKNOWN;
 }
@@ -141,8 +164,11 @@ static uint8_t state_of(struct vrecv *vr, uint32_t id)
 static void advance_base(struct vrecv *vr)
 {
 	while ((int32_t)(vr->newest - vr->base) > 0) {
-		uint8_t s = ent(vr, vr->base + 1)->used && ent(vr, vr->base + 1)->id == vr->base + 1 ? ent(vr, vr->base + 1)->st : FS_UNKNOWN;
-		if (s != FS_HELD && s != FS_LOST) break;
+		uint8_t s = ent(vr, vr->base + 1)->used && ent(vr, vr->base + 1)->id == vr->base + 1
+				    ? ent(vr, vr->base + 1)->st
+				    : FS_UNKNOWN;
+		if (s != FS_HELD && s != FS_LOST)
+			break;
 		vr->base++;
 	}
 }
@@ -150,9 +176,12 @@ static void advance_base(struct vrecv *vr)
 static void mark_lost(struct vrecv *vr, uint32_t id)
 {
 	struct entry *e = ent(vr, id);
-	if (!e->used || e->id != id) return;
-	if (e->st == FS_HELD || e->st == FS_LOST) return;
-	if (e->st == FS_PENDING) vr->pending--;
+	if (!e->used || e->id != id)
+		return;
+	if (e->st == FS_HELD || e->st == FS_LOST)
+		return;
+	if (e->st == FS_PENDING)
+		vr->pending--;
 	free(e->pend);
 	e->pend = NULL;
 	e->st = FS_LOST;
@@ -160,7 +189,8 @@ static void mark_lost(struct vrecv *vr, uint32_t id)
 	vr->st.frames_given_up++;
 }
 
-/* Learns that frame `id` exists; frames in between that were never heard of become entries waiting for their packets. */
+/* Learns that frame `id` exists; frames in between that were never heard of become entries waiting for their packets.
+ */
 static void note_frame(struct vrecv *vr, uint32_t id, uint64_t now_us)
 {
 	if (!vr->started) {
@@ -170,15 +200,18 @@ static void note_frame(struct vrecv *vr, uint32_t id, uint64_t now_us)
 	}
 	if ((int32_t)(id - vr->newest) > 0) {
 		if (id - vr->newest >= RING - 8) { /* a huge jump: forget everything and resynchronise */
-			for (int i = 0; i < RING; i++) entry_clear(&vr->ring[i]);
+			for (int i = 0; i < RING; i++)
+				entry_clear(&vr->ring[i]);
 			vr->pending = 0;
 			vr->base = id - 1;
 			vr->newest = id - 1;
 		}
-		for (uint32_t k = vr->newest + 1; (int32_t)(id - k) > 0; k++) ensure_entry(vr, k, now_us); /* gap */
+		for (uint32_t k = vr->newest + 1; (int32_t)(id - k) > 0; k++)
+			ensure_entry(vr, k, now_us); /* gap */
 		vr->newest = id;
 	}
-	if ((int32_t)(id - vr->base) > 0) ensure_entry(vr, id, now_us);
+	if ((int32_t)(id - vr->base) > 0)
+		ensure_entry(vr, id, now_us);
 }
 
 static void resolve_pending(struct vrecv *vr);
@@ -188,8 +221,11 @@ static void decode_frame(struct vrecv *vr, uint32_t id, uint32_t ref, uint64_t c
 {
 	struct entry *e = ent(vr, id);
 	bool idr = ref == PROTO_NO_REF;
-	if (!idr && vr->awaiting_idr) { mark_lost(vr, id); return; }
-	struct vrecv_frame f = { id, ref, capture_us, vflags, data, size };
+	if (!idr && vr->awaiting_idr) {
+		mark_lost(vr, id);
+		return;
+	}
+	struct vrecv_frame f = {id, ref, capture_us, vflags, data, size};
 	int rc = vr->cb.decode ? vr->cb.decode(&f, vr->cb.user) : 0;
 	if (rc != 0) {
 		vr->st.decoder_errors++;
@@ -198,7 +234,8 @@ static void decode_frame(struct vrecv *vr, uint32_t id, uint32_t ref, uint64_t c
 		mark_lost(vr, id);
 		return;
 	}
-	if (e->st == FS_PENDING) vr->pending--;
+	if (e->st == FS_PENDING)
+		vr->pending--;
 	free(e->pend);
 	e->pend = NULL;
 	e->st = FS_HELD;
@@ -210,7 +247,8 @@ static void decode_frame(struct vrecv *vr, uint32_t id, uint32_t ref, uint64_t c
 		/* an IDR flushes the decoder: every older frame still unresolved can never be shown */
 		for (uint32_t k = vr->base + 1; (int32_t)(id - k) > 0; k++) {
 			struct entry *o = ent(vr, k);
-			if (o->used && o->id == k && o->st != FS_HELD) mark_lost(vr, k);
+			if (o->used && o->id == k && o->st != FS_HELD)
+				mark_lost(vr, k);
 		}
 	}
 	resolve_pending(vr);
@@ -224,7 +262,8 @@ static void resolve_pending(struct vrecv *vr)
 		changed = false;
 		for (uint32_t k = vr->base + 1; (int32_t)(vr->newest - k) >= 0; k++) {
 			struct entry *e = ent(vr, k);
-			if (!e->used || e->id != k || e->st != FS_PENDING) continue;
+			if (!e->used || e->id != k || e->st != FS_PENDING)
+				continue;
 			uint8_t rs = state_of(vr, e->ref);
 			if (rs == FS_HELD) {
 				uint8_t *p = e->pend;
@@ -247,21 +286,28 @@ static void resolve_pending(struct vrecv *vr)
 static void add_owd_sample(struct vrecv *vr, uint64_t now_us, uint32_t send_us)
 {
 	uint32_t d = (uint32_t)now_us - send_us;
-	if (!vr->owd_base_set) { vr->owd_base = d; vr->owd_base_set = true; }
+	if (!vr->owd_base_set) {
+		vr->owd_base = d;
+		vr->owd_base_set = true;
+	}
 	int64_t rel = (int32_t)(d - vr->owd_base);
-	if (vr->n_samples < OWD_SAMPLES) vr->n_samples++;
+	if (vr->n_samples < OWD_SAMPLES)
+		vr->n_samples++;
 	memmove(vr->samples + 1, vr->samples, (OWD_SAMPLES - 1) * sizeof *vr->samples);
-	vr->samples[0] = (struct owd){ now_us, rel };
+	vr->samples[0] = (struct owd){now_us, rel};
 	struct min_bucket *b = &vr->buckets[(now_us / 100000) % MIN_BUCKETS];
-	if (!b->used || b->id != now_us / 100000) *b = (struct min_bucket){ now_us / 100000, rel, true };
-	else if (rel < b->min_owd) b->min_owd = rel;
+	if (!b->used || b->id != now_us / 100000)
+		*b = (struct min_bucket){now_us / 100000, rel, true};
+	else if (rel < b->min_owd)
+		b->min_owd = rel;
 }
 
 static void on_complete(struct vrecv *vr, const struct vrx_frame *f, uint64_t now_us)
 {
 	(void)now_us;
 	struct entry *e = ent(vr, f->frame_id);
-	if (!e->used || e->id != f->frame_id || (e->st != FS_UNKNOWN)) return; /* already resolved or forgotten */
+	if (!e->used || e->id != f->frame_id || (e->st != FS_UNKNOWN))
+		return; /* already resolved or forgotten */
 
 	if (f->ref_frame_id == PROTO_NO_REF) {
 		decode_frame(vr, f->frame_id, f->ref_frame_id, f->capture_us, f->vflags, f->data, f->size);
@@ -275,8 +321,9 @@ static void on_complete(struct vrecv *vr, const struct vrx_frame *f, uint64_t no
 		mark_lost(vr, f->frame_id);
 	} else if (vr->pending < vr->cfg.max_pending) {
 		e->pend = malloc(f->size);
-		if (!e->pend) { mark_lost(vr, f->frame_id); }
-		else {
+		if (!e->pend) {
+			mark_lost(vr, f->frame_id);
+		} else {
 			memcpy(e->pend, f->data, f->size);
 			e->pend_size = f->size;
 			e->ref = f->ref_frame_id;
@@ -294,10 +341,15 @@ static void on_complete(struct vrecv *vr, const struct vrx_frame *f, uint64_t no
 int vrecv_on_packet(struct vrecv *vr, const uint8_t *pkt, size_t len, uint64_t now_us)
 {
 	struct proto_pkt_hdr h;
-	if (proto_pkt_hdr_read(pkt, len, &h) != 0 || h.session_id != vr->cfg.session_id) return -EINVAL;
+	if (proto_pkt_hdr_read(pkt, len, &h) != 0 || h.session_id != vr->cfg.session_id)
+		return -EINVAL;
 
-	if (!vr->have_seq || h.seq > vr->highest_seq) vr->highest_seq = h.seq;
-	if (!vr->have_seq) { vr->prev_highest_seq = h.seq - 1; vr->last_fb_us = now_us; }
+	if (!vr->have_seq || h.seq > vr->highest_seq)
+		vr->highest_seq = h.seq;
+	if (!vr->have_seq) {
+		vr->prev_highest_seq = h.seq - 1;
+		vr->last_fb_us = now_us;
+	}
 	vr->have_seq = true;
 	vr->got_in_interval++;
 	vr->bytes_in_interval += len;
@@ -305,42 +357,54 @@ int vrecv_on_packet(struct vrecv *vr, const uint8_t *pkt, size_t len, uint64_t n
 
 	if (h.type == PROTO_PKT_KEEPALIVE) {
 		struct proto_keepalive ka;
-		if (proto_keepalive_decode(pkt + PROTO_PKT_HDR_SIZE, len - PROTO_PKT_HDR_SIZE, &ka) != 0) return -EINVAL;
-		if (vr->started) { note_frame(vr, ka.newest_frame_id, now_us); advance_base(vr); }
+		if (proto_keepalive_decode(pkt + PROTO_PKT_HDR_SIZE, len - PROTO_PKT_HDR_SIZE, &ka) != 0)
+			return -EINVAL;
+		if (vr->started) {
+			note_frame(vr, ka.newest_frame_id, now_us);
+			advance_base(vr);
+		}
 		return 0;
 	}
-	if (h.type != PROTO_PKT_VIDEO) return 0;
+	if (h.type != PROTO_PKT_VIDEO)
+		return 0;
 
 	struct proto_video_hdr vh;
 	if (len < PROTO_PKT_HDR_SIZE + PROTO_VIDEO_HDR_SIZE ||
 	    proto_video_hdr_read(pkt + PROTO_PKT_HDR_SIZE, len - PROTO_PKT_HDR_SIZE, &vh) != 0)
 		return -EINVAL;
 	note_frame(vr, vh.frame_id, now_us);
-	if (vh.block_index == 0 && vh.shard_index == 0 && !(h.flags & PROTO_PKT_FLAG_REPAIR)) add_owd_sample(vr, now_us, vh.send_us);
+	if (vh.block_index == 0 && vh.shard_index == 0 && !(h.flags & PROTO_PKT_FLAG_REPAIR))
+		add_owd_sample(vr, now_us, vh.send_us);
 	struct entry *e = ent(vr, vh.frame_id);
-	if (!e->used || e->id != vh.frame_id) return 0; /* older than everything resolved */
+	if (!e->used || e->id != vh.frame_id)
+		return 0; /* older than everything resolved */
 	e->seen_packet = true;
 	e->last_packet_us = now_us;
-	if (e->st != FS_UNKNOWN) return 0; /* decided already: pending, held or lost */
+	if (e->st != FS_UNKNOWN)
+		return 0; /* decided already: pending, held or lost */
 
 	struct vrx_frame f;
 	int rc = vrx_push(vr->rx, pkt, len, now_us, &f);
-	if (rc == 1) on_complete(vr, &f, now_us);
+	if (rc == 1)
+		on_complete(vr, &f, now_us);
 	advance_base(vr);
 	return rc < 0 ? rc : 0;
 }
 
 void vrecv_tick(struct vrecv *vr, uint64_t now_us)
 {
-	if (!vr->started) return;
+	if (!vr->started)
+		return;
 	for (uint32_t k = vr->base + 1; (int32_t)(vr->newest - k) >= 0; k++) {
 		struct entry *e = ent(vr, k);
-		if (!e->used || e->id != k) continue;
-		/* Gone quiet for the give-up time, not merely old: a very large frame (a keyframe of fine text at a low rate is over a megabyte) takes
-		 * longer than that to arrive and is not lost while its packets keep coming. A frame that never finishes is still given up on after
-		 * ten times as long. */
+		if (!e->used || e->id != k)
+			continue;
+		/* Gone quiet for the give-up time, not merely old: a very large frame (a keyframe of fine text at a low
+		 * rate is over a megabyte) takes longer than that to arrive and is not lost while its packets keep
+		 * coming. A frame that never finishes is still given up on after ten times as long. */
 		if ((e->st == FS_UNKNOWN || e->st == FS_PENDING) &&
-		    (now_us >= e->last_packet_us + vr->cfg.giveup_us || now_us >= e->first_seen_us + 10 * vr->cfg.giveup_us))
+		    (now_us >= e->last_packet_us + vr->cfg.giveup_us ||
+		     now_us >= e->first_seen_us + 10 * vr->cfg.giveup_us))
 			mark_lost(vr, k);
 	}
 	resolve_pending(vr);
@@ -349,11 +413,14 @@ void vrecv_tick(struct vrecv *vr, uint64_t now_us)
 
 int vrecv_make_packet(struct vrecv *vr, uint8_t type, const uint8_t *payload, size_t len, uint8_t *out, size_t cap)
 {
-	struct proto_pkt_hdr h = { .session_id = vr->cfg.session_id, .type = type, .seq = vr->seq_out };
+	struct proto_pkt_hdr h = {.session_id = vr->cfg.session_id, .type = type, .seq = vr->seq_out};
 	int a = proto_pkt_hdr_write(&h, out, cap);
-	if (a < 0) return a;
-	if (len > cap - (size_t)a) return -EMSGSIZE;
-	if (len) memcpy(out + a, payload, len);
+	if (a < 0)
+		return a;
+	if (len > cap - (size_t)a)
+		return -EMSGSIZE;
+	if (len)
+		memcpy(out + a, payload, len);
 	vr->seq_out++;
 	return a + (int)len;
 }
@@ -365,11 +432,15 @@ void vrecv_decoder_error(struct vrecv *vr)
 	vr->st.decoder_errors++;
 }
 
-void vrecv_set_decode_x10(struct vrecv *vr, unsigned ms_x10) { vr->decode_ms_x10 = ms_x10 > 65535 ? 65535 : (uint16_t)ms_x10; }
+void vrecv_set_decode_x10(struct vrecv *vr, unsigned ms_x10)
+{
+	vr->decode_ms_x10 = ms_x10 > 65535 ? 65535 : (uint16_t)ms_x10;
+}
 
 int vrecv_feedback_packet(struct vrecv *vr, uint64_t now_us, uint8_t *out, size_t cap)
 {
-	if (!vr->started) return 0;
+	if (!vr->started)
+		return 0;
 	struct proto_feedback fb;
 	memset(&fb, 0, sizeof fb);
 	fb.decode_ms_x10 = vr->decode_ms_x10;
@@ -377,20 +448,25 @@ int vrecv_feedback_packet(struct vrecv *vr, uint64_t now_us, uint8_t *out, size_
 	fb.newest_frame_id = vr->newest;
 	fb.held_base = vr->base;
 	for (uint32_t i = 0; i < 64; i++)
-		if (state_of(vr, vr->base - i) == FS_HELD) fb.held_bitmap |= 1ull << i;
+		if (state_of(vr, vr->base - i) == FS_HELD)
+			fb.held_bitmap |= 1ull << i;
 
 	/* repairs: blocks of frames we have partial data for, then frames of which nothing arrived */
 	struct proto_nack nk[PROTO_MAX_NACKS];
 	int n = vrx_nacks(vr->rx, now_us, vr->cfg.nack_min_age_us, vr->cfg.nack_retry_us, nk, PROTO_MAX_NACKS);
-	for (int i = 0; i < n; i++) fb.nacks[fb.nack_count++] = nk[i];
+	for (int i = 0; i < n; i++)
+		fb.nacks[fb.nack_count++] = nk[i];
 	for (uint32_t k = vr->base + 1; (int32_t)(vr->newest - k) >= 0 && fb.nack_count < PROTO_MAX_NACKS; k++) {
 		struct entry *e = ent(vr, k);
-		if (!e->used || e->id != k || e->st != FS_UNKNOWN || e->seen_packet) continue;
-		if (now_us < e->first_seen_us + vr->cfg.nack_min_age_us) continue;
-		if (e->nacked && now_us < e->last_nack_us + vr->cfg.nack_retry_us) continue;
+		if (!e->used || e->id != k || e->st != FS_UNKNOWN || e->seen_packet)
+			continue;
+		if (now_us < e->first_seen_us + vr->cfg.nack_min_age_us)
+			continue;
+		if (e->nacked && now_us < e->last_nack_us + vr->cfg.nack_retry_us)
+			continue;
 		e->nacked = true;
 		e->last_nack_us = now_us;
-		fb.nacks[fb.nack_count++] = (struct proto_nack){ k, 255, VIDEO_NEED_ALL };
+		fb.nacks[fb.nack_count++] = (struct proto_nack){k, 255, VIDEO_NEED_ALL};
 	}
 
 	/* link statistics over the interval since the last report */
@@ -404,21 +480,33 @@ int vrecv_feedback_packet(struct vrecv *vr, uint64_t now_us, uint8_t *out, size_
 	vr->bytes_in_interval = 0;
 	vr->last_fb_us = now_us;
 
-	if (vr->n_samples >= 9) { /* queueing delay: median of the last 9 one-way delays minus the minimum of the last ~2 s */
+	if (vr->n_samples >=
+	    9) { /* queueing delay: median of the last 9 one-way delays minus the minimum of the last ~2 s */
 		int64_t v[9];
-		for (int i = 0; i < 9; i++) v[i] = vr->samples[i].owd_us;
-		for (int i = 1; i < 9; i++) { int64_t x = v[i]; int j = i - 1; while (j >= 0 && v[j] > x) { v[j + 1] = v[j]; j--; } v[j + 1] = x; }
+		for (int i = 0; i < 9; i++)
+			v[i] = vr->samples[i].owd_us;
+		for (int i = 1; i < 9; i++) {
+			int64_t x = v[i];
+			int j = i - 1;
+			while (j >= 0 && v[j] > x) {
+				v[j + 1] = v[j];
+				j--;
+			}
+			v[j + 1] = x;
+		}
 		int64_t min_owd = v[4];
 		for (int i = 0; i < MIN_BUCKETS; i++)
-			if (vr->buckets[i].used && now_us / 100000 - vr->buckets[i].id < MIN_BUCKETS && vr->buckets[i].min_owd < min_owd)
+			if (vr->buckets[i].used && now_us / 100000 - vr->buckets[i].id < MIN_BUCKETS &&
+			    vr->buckets[i].min_owd < min_owd)
 				min_owd = vr->buckets[i].min_owd;
 		int64_t q = v[4] - min_owd;
 		fb.queue_delay_us = (int32_t)(q > 0 ? q : 0);
 	}
 
-	struct proto_pkt_hdr h = { .session_id = vr->cfg.session_id, .type = PROTO_PKT_FEEDBACK, .seq = vr->seq_out++ };
+	struct proto_pkt_hdr h = {.session_id = vr->cfg.session_id, .type = PROTO_PKT_FEEDBACK, .seq = vr->seq_out++};
 	int a = proto_pkt_hdr_write(&h, out, cap);
-	if (a < 0) return 0;
+	if (a < 0)
+		return 0;
 	int b = proto_feedback_encode(&fb, out + a, cap - (size_t)a);
 	return b < 0 ? 0 : a + b;
 }

@@ -1,6 +1,6 @@
-/* One streaming session on the phone: TCP handshake, UDP receive with loss repair (the shared proto library), and hardware
- * HEVC or H.264 decode with AMediaCodec straight onto the SurfaceView's window. Runs on its own thread; Kotlin only starts, stops and
- * reads a status line. */
+/* One streaming session on the phone: TCP handshake, UDP receive with loss repair (the shared proto library), and
+ * hardware HEVC or H.264 decode with AMediaCodec straight onto the SurfaceView's window. Runs on its own thread; Kotlin
+ * only starts, stops and reads a status line. */
 #include <android/log.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
@@ -43,25 +43,29 @@ struct session {
 	pthread_t thread;
 	atomic_bool stop, finished;
 	atomic_int close_reason; /* what to tell the PC when we leave: 0 on purpose, 1 the screen locked, 3 error */
-	atomic_int end_kind;     /* why the session ended: 0 we stopped it, 1 the link failed (try again), 2 refused or impossible (do not retry) */
-	atomic_int stage;        /* what the connection is doing, for the UI: STAGE_* */
-	atomic_uint pair_code;   /* the pairing code to compare, while stage is STAGE_PAIRING */
-	atomic_uint info[8];     /* live numbers while streaming: width, height, fps x 10, decoded, lost frames, IDR requests, touches sent, touches acknowledged */
-	atomic_int brightness;   /* the screen brightness the PC asked for, 0..100, or -1 while it never did */
+	atomic_int end_kind;	 /* why the session ended: 0 we stopped it, 1 the link failed (try again), 2 refused or
+				    impossible (do not retry) */
+	atomic_int stage;	 /* what the connection is doing, for the UI: STAGE_* */
+	atomic_uint pair_code;	 /* the pairing code to compare, while stage is STAGE_PAIRING */
+	atomic_uint info[8];	 /* live numbers while streaming: width, height, fps x 10, decoded, lost frames, IDR
+				    requests, touches sent, touches acknowledged */
+	atomic_int brightness;	 /* the screen brightness the PC asked for, 0..100, or -1 while it never did */
 	ANativeWindow *window;
 	char host[128], name[PROTO_NAME_MAX];
 	atomic_uint pending_w, pending_h; /* a new display size reported by the UI thread, sent by the session thread */
 	char identity_dir[512]; /* the app's private files directory: the device key and the PCs it has paired with */
-	int usb_fd; /* >= 0: talk over this USB accessory descriptor instead of the network */
+	int usb_fd;		/* >= 0: talk over this USB accessory descriptor instead of the network */
 	unsigned port, width, height, dpi, n_rates, rates_mhz[PROTO_MAX_RATES];
 
-	pthread_mutex_t ctl_mu;     /* guards ctl_fd */
-	int ctl_fd;                 /* the control socket while the session thread has it open: nativeStop shuts it down to wake a blocked handshake */
-	pthread_mutex_t in_mu;      /* guards in_tx: touches arrive on the UI thread, the session thread sends them */
+	pthread_mutex_t ctl_mu; /* guards ctl_fd */
+	int ctl_fd; /* the control socket while the session thread has it open: nativeStop shuts it down to wake a
+		       blocked handshake */
+	pthread_mutex_t in_mu; /* guards in_tx: touches arrive on the UI thread, the session thread sends them */
 	struct input_tx in_tx;
-	struct palm_filter palm;    /* guarded by in_mu too */
-	unsigned device_caps;       /* PROTO_CAP_TOUCH, plus PROTO_CAP_STYLUS if the screen has a digitiser pen */
-	unsigned codecs;            /* the video codecs offered to the PC: a mask with bit PROTO_CODEC_* set for each (HEVC, H.264) */
+	struct palm_filter palm; /* guarded by in_mu too */
+	unsigned device_caps;	 /* PROTO_CAP_TOUCH, plus PROTO_CAP_STYLUS if the screen has a digitiser pen */
+	unsigned codecs; /* the video codecs offered to the PC: a mask with bit PROTO_CODEC_* set for each (HEVC, H.264)
+			  */
 	uint64_t touch_pushed, touch_acked;
 	pthread_mutex_t status_mu;
 	char status[256];
@@ -70,7 +74,7 @@ struct session {
 	atomic_bool decoder_failed;
 	uint64_t decoded, rendered, input_refused, dropped_in_drain;
 	uint64_t last_drain_us, outputs, slow_logged; /* for the slow-frame log */
-	uint64_t frame_ns, next_slot_ns; /* the presentation grid: one slot per frame interval */
+	uint64_t frame_ns, next_slot_ns;	      /* the presentation grid: one slot per frame interval */
 
 	/* render cadence: intervals between presented pictures, for the periodic report */
 	uint64_t last_render_us;
@@ -83,8 +87,8 @@ struct session {
 	atomic_uint dec_recent_us; /* the slowest decode since the last feedback packet */
 	uint32_t dec_us[1024];
 	unsigned n_dec;
-	/* clock sync with the PC and the end-to-end latency it makes measurable: PC capture time to the picture being ready and to the
-	 * vsync it was scheduled for */
+	/* clock sync with the PC and the end-to-end latency it makes measurable: PC capture time to the picture being
+	 * ready and to the vsync it was scheduled for */
 	struct timesync ts;
 	atomic_llong offset_us; /* server_time = phone_time + offset */
 	atomic_bool have_offset;
@@ -105,18 +109,21 @@ static int cmp_u32(const void *a, const void *b)
 
 static void report_cadence(struct session *s)
 {
-	if (s->n_intervals < 10) return;
+	if (s->n_intervals < 10)
+		return;
 	qsort(s->intervals_us, s->n_intervals, sizeof s->intervals_us[0], cmp_u32);
 	unsigned n = s->n_intervals;
-	LOGI("CADENCE n=%u interval_ms p50=%.1f p95=%.1f p99=%.1f max=%.1f  over25=%lu over40=%lu over70=%lu  dropped_in_drain=%llu refused=%llu",
-	     n, s->intervals_us[n / 2] / 1000.0, s->intervals_us[n * 95 / 100] / 1000.0, s->intervals_us[n * 99 / 100] / 1000.0,
-	     s->intervals_us[n - 1] / 1000.0, s->over25, s->over40, s->over70, (unsigned long long)s->dropped_in_drain,
-	     (unsigned long long)s->input_refused);
+	LOGI("CADENCE n=%u interval_ms p50=%.1f p95=%.1f p99=%.1f max=%.1f  over25=%lu over40=%lu over70=%lu  "
+	     "dropped_in_drain=%llu refused=%llu",
+	     n, s->intervals_us[n / 2] / 1000.0, s->intervals_us[n * 95 / 100] / 1000.0,
+	     s->intervals_us[n * 99 / 100] / 1000.0, s->intervals_us[n - 1] / 1000.0, s->over25, s->over40, s->over70,
+	     (unsigned long long)s->dropped_in_drain, (unsigned long long)s->input_refused);
 	if (s->n_arrivals >= 10) {
 		qsort(s->arrivals_us, s->n_arrivals, sizeof s->arrivals_us[0], cmp_u32);
 		unsigned m = s->n_arrivals;
 		LOGI("ARRIVAL n=%u frame_gap_ms p50=%.1f p95=%.1f p99=%.1f max=%.1f", m, s->arrivals_us[m / 2] / 1000.0,
-		     s->arrivals_us[m * 95 / 100] / 1000.0, s->arrivals_us[m * 99 / 100] / 1000.0, s->arrivals_us[m - 1] / 1000.0);
+		     s->arrivals_us[m * 95 / 100] / 1000.0, s->arrivals_us[m * 99 / 100] / 1000.0,
+		     s->arrivals_us[m - 1] / 1000.0);
 	}
 	if (s->n_dec >= 10) {
 		qsort(s->dec_us, s->n_dec, sizeof s->dec_us[0], cmp_u32);
@@ -128,9 +135,11 @@ static void report_cadence(struct session *s)
 		qsort(s->lat_ready_us, s->n_lat, sizeof s->lat_ready_us[0], cmp_u32);
 		qsort(s->lat_present_us, s->n_lat, sizeof s->lat_present_us[0], cmp_u32);
 		unsigned m = s->n_lat;
-		LOGI("LATENCY n=%u capture_to_decoded_ms p50=%.1f p95=%.1f p99=%.1f  capture_to_vsync_ms p50=%.1f p95=%.1f p99=%.1f max=%.1f  clock_rtt_ms=%.1f",
-		     m, s->lat_ready_us[m / 2] / 1000.0, s->lat_ready_us[m * 95 / 100] / 1000.0, s->lat_ready_us[m * 99 / 100] / 1000.0,
-		     s->lat_present_us[m / 2] / 1000.0, s->lat_present_us[m * 95 / 100] / 1000.0, s->lat_present_us[m * 99 / 100] / 1000.0,
+		LOGI("LATENCY n=%u capture_to_decoded_ms p50=%.1f p95=%.1f p99=%.1f  capture_to_vsync_ms p50=%.1f "
+		     "p95=%.1f p99=%.1f max=%.1f  clock_rtt_ms=%.1f",
+		     m, s->lat_ready_us[m / 2] / 1000.0, s->lat_ready_us[m * 95 / 100] / 1000.0,
+		     s->lat_ready_us[m * 99 / 100] / 1000.0, s->lat_present_us[m / 2] / 1000.0,
+		     s->lat_present_us[m * 95 / 100] / 1000.0, s->lat_present_us[m * 99 / 100] / 1000.0,
 		     s->lat_present_us[m - 1] / 1000.0, s->sync_rtt_us / 1000.0);
 	}
 	s->n_lat = 0;
@@ -154,27 +163,39 @@ static void set_status(struct session *s, const char *fmt, ...)
 	LOGI("%s", s->status);
 }
 
-static bool session_stopped(void *u) { return atomic_load(&((struct session *)u)->stop); }
+static bool session_stopped(void *u)
+{
+	return atomic_load(&((struct session *)u)->stop);
+}
 
 static void close_codec(struct session *s)
 {
-	if (!s->codec) return;
+	if (!s->codec)
+		return;
 	AMediaCodec_stop(s->codec);
 	AMediaCodec_delete(s->codec);
 	s->codec = NULL;
 }
 
-static const char *mime_of(int codec) { return codec == PROTO_CODEC_H264 ? "video/avc" : "video/hevc"; }
-static const char *codec_label(int codec) { return codec == PROTO_CODEC_H264 ? "H.264" : "HEVC"; }
+static const char *mime_of(int codec)
+{
+	return codec == PROTO_CODEC_H264 ? "video/avc" : "video/hevc";
+}
+static const char *codec_label(int codec)
+{
+	return codec == PROTO_CODEC_H264 ? "H.264" : "HEVC";
+}
 
-/* The parameter sets as codec-specific data: HEVC takes VPS, SPS and PPS together in csd-0; H.264 takes the SPS in csd-0 and the PPS in csd-1
- * (both Annex B, so the second start code is where to split). */
+/* The parameter sets as codec-specific data: HEVC takes VPS, SPS and PPS together in csd-0; H.264 takes the SPS in
+ * csd-0 and the PPS in csd-1 (both Annex B, so the second start code is where to split). */
 static void set_csd(AMediaFormat *f, const struct proto_stream_params *p)
 {
-	if (!p->param_sets_len) return;
+	if (!p->param_sets_len)
+		return;
 	if (p->codec == PROTO_CODEC_H264) {
 		for (size_t i = 4; i + 4 <= p->param_sets_len; i++)
-			if (!p->param_sets[i] && !p->param_sets[i + 1] && !p->param_sets[i + 2] && p->param_sets[i + 3] == 1) {
+			if (!p->param_sets[i] && !p->param_sets[i + 1] && !p->param_sets[i + 2] &&
+			    p->param_sets[i + 3] == 1) {
 				AMediaFormat_setBuffer(f, "csd-0", p->param_sets, i);
 				AMediaFormat_setBuffer(f, "csd-1", p->param_sets + i, p->param_sets_len - i);
 				return;
@@ -193,40 +214,63 @@ static int try_codec(struct session *s, const struct proto_stream_params *p, int
 	AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_HEIGHT, p->height);
 	set_csd(f, p);
 	AMediaFormat_setInt32(f, "low-latency", 1); /* no output reordering delay */
-	if (hints & 1) AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_PRIORITY, 0); /* real-time */
-	if ((hints & 2) && rate > 0) AMediaFormat_setInt32(f, "operating-rate", rate); /* clocks the decoder for this many frames a second */
+	if (hints & 1)
+		AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_PRIORITY, 0); /* real-time */
+	if ((hints & 2) && rate > 0)
+		AMediaFormat_setInt32(f, "operating-rate", rate); /* clocks the decoder for this many frames a second */
 	s->codec = AMediaCodec_createDecoderByType(mime_of(p->codec));
-	if (!s->codec) { AMediaFormat_delete(f); LOGE("no %s decoder", codec_label(p->codec)); return -1; }
+	if (!s->codec) {
+		AMediaFormat_delete(f);
+		LOGE("no %s decoder", codec_label(p->codec));
+		return -1;
+	}
 	media_status_t st = AMediaCodec_configure(s->codec, f, probe ? NULL : s->window, NULL, 0);
 	AMediaFormat_delete(f);
-	if (st == AMEDIA_OK) st = AMediaCodec_start(s->codec);
-	if (st != AMEDIA_OK) { LOGI("decoder refused hints %d rate %d: %d", hints, rate, (int)st); close_codec(s); return -1; }
-	if (probe) close_codec(s); /* it only had to start */
+	if (st == AMEDIA_OK)
+		st = AMediaCodec_start(s->codec);
+	if (st != AMEDIA_OK) {
+		LOGI("decoder refused hints %d rate %d: %d", hints, rate, (int)st);
+		close_codec(s);
+		return -1;
+	}
+	if (probe)
+		close_codec(s); /* it only had to start */
 	return 0;
 }
 
 static int open_codec(struct session *s, const struct proto_stream_params *p)
 {
 	close_codec(s);
-	/* The operating rate tells the decoder how fast to clock itself, and it matters a great deal: a 1440x2304 stream at 60 fps decoded in
-	 * 20 ms (p95 60-70 ms, with 4 frames in flight) on a Galaxy Tab S9 FE with no rate, and 14 ms (p95 22 ms) with 90-100. But vendors refuse
-	 * a rate above what they can reserve in real time (that tablet: 110 and 120 fail, 100 works), so ask for the highest and step down.
-	 * The priority hint (real-time) is separate; some vendors refuse that too. `setprop debug.pdisp.oprate N` forces one rate (experiments). */
-	static const int ladder[] = { 120, 110, 100, 90, 80, 70 };
+	/* The operating rate tells the decoder how fast to clock itself, and it matters a great deal: a 1440x2304
+	 * stream at 60 fps decoded in 20 ms (p95 60-70 ms, with 4 frames in flight) on a Galaxy Tab S9 FE with no rate,
+	 * and 14 ms (p95 22 ms) with 90-100. But vendors refuse a rate above what they can reserve in real time (that
+	 * tablet: 110 and 120 fail, 100 works), so ask for the highest and step down. The priority hint (real-time) is
+	 * separate; some vendors refuse that too. `setprop debug.pdisp.oprate N` forces one rate (experiments). */
+	static const int ladder[] = {120, 110, 100, 90, 80, 70};
 	char v[PROP_VALUE_MAX] = "";
 	int forced = __system_property_get("debug.pdisp.oprate", v) > 0 ? atoi(v) : -1;
 	int ok = -1, ok_rate = 0;
-	/* Which rates start is found with throwaway decoders that have no display surface: a start that fails with the real Surface attached
-	 * leaves the decoder that follows it dead (no picture is ever delivered; measured on the Tab S9 FE after two refusals). */
+	/* Which rates start is found with throwaway decoders that have no display surface: a start that fails with the
+	 * real Surface attached leaves the decoder that follows it dead (no picture is ever delivered; measured on the
+	 * Tab S9 FE after two refusals). */
 	if (forced > 0) {
-		if (try_codec(s, p, 3, forced, true) == 0 && try_codec(s, p, 3, forced, false) == 0) { ok = 3; ok_rate = forced; }
+		if (try_codec(s, p, 3, forced, true) == 0 && try_codec(s, p, 3, forced, false) == 0) {
+			ok = 3;
+			ok_rate = forced;
+		}
 	} else if (forced < 0) {
 		for (unsigned i = 0; i < sizeof ladder / sizeof ladder[0] && ok < 0; i++)
-			if (try_codec(s, p, 3, ladder[i], true) == 0 && try_codec(s, p, 3, ladder[i], false) == 0) { ok = 3; ok_rate = ladder[i]; }
+			if (try_codec(s, p, 3, ladder[i], true) == 0 && try_codec(s, p, 3, ladder[i], false) == 0) {
+				ok = 3;
+				ok_rate = ladder[i];
+			}
 	}
-	if (ok < 0 && try_codec(s, p, 1, 0, true) == 0 && try_codec(s, p, 1, 0, false) == 0) ok = 1;
-	if (ok < 0 && try_codec(s, p, 0, 0, false) == 0) ok = 0;
-	if (ok < 0) return -1;
+	if (ok < 0 && try_codec(s, p, 1, 0, true) == 0 && try_codec(s, p, 1, 0, false) == 0)
+		ok = 1;
+	if (ok < 0 && try_codec(s, p, 0, 0, false) == 0)
+		ok = 0;
+	if (ok < 0)
+		return -1;
 	LOGI("decoder started: real-time priority %s, operating rate %d", (ok & 1) ? "yes" : "no", ok_rate);
 	atomic_store(&s->decoder_failed, false);
 	s->frame_ns = p->refresh_mhz ? 1000000000000ull / p->refresh_mhz : 16666667;
@@ -234,40 +278,50 @@ static int open_codec(struct session *s, const struct proto_stream_params *p)
 	{ /* run the panel at the stream's rate, not a 90 Hz multiple that judders (API 30, so looked up at run time) */
 		typedef int32_t (*set_frame_rate_fn)(ANativeWindow *, float, int8_t);
 		set_frame_rate_fn fn = (set_frame_rate_fn)dlsym(RTLD_DEFAULT, "ANativeWindow_setFrameRate");
-		if (fn) fn(s->window, (float)p->refresh_mhz / 1000.0f, 1 /* FIXED_SOURCE */);
+		if (fn)
+			fn(s->window, (float)p->refresh_mhz / 1000.0f, 1 /* FIXED_SOURCE */);
 	}
 	return 0;
 }
 
 static void drain_output(struct session *s);
 
-/* Which of the display's refresh rates the decoder can really sustain: a vendor refuses an operating rate above what it can reserve in real time
- * (the Tab S9 FE refuses 110 and 120 although its panel runs 120). The PC picks from the rates in HELLO, so a rate the decoder would not hold must
- * not be in it. Throwaway decoders without a surface, like in open_codec. Rates are only removed, never added, and the lowest always stays. */
+/* Which of the display's refresh rates the decoder can really sustain: a vendor refuses an operating rate above what it
+ * can reserve in real time (the Tab S9 FE refuses 110 and 120 although its panel runs 120). The PC picks from the rates
+ * in HELLO, so a rate the decoder would not hold must not be in it. Throwaway decoders without a surface, like in
+ * open_codec. Rates are only removed, never added, and the lowest always stays. */
 static void limit_rates_to_decoder(struct session *s)
 {
-	if (s->n_rates < 2) return;
+	if (s->n_rates < 2)
+		return;
 	struct proto_stream_params p;
 	memset(&p, 0, sizeof p);
 	p.width = (uint16_t)s->width;
 	p.height = (uint16_t)s->height;
-	p.codec = (s->codecs & (1u << PROTO_CODEC_HEVC)) ? PROTO_CODEC_HEVC : PROTO_CODEC_H264; /* the PC has not chosen yet: probe the one it will prefer */
+	p.codec = (s->codecs & (1u << PROTO_CODEC_HEVC))
+			  ? PROTO_CODEC_HEVC
+			  : PROTO_CODEC_H264; /* the PC has not chosen yet: probe the one it will prefer */
 	unsigned keep = 0, lowest = s->rates_mhz[0];
-	for (unsigned i = 0; i < s->n_rates; i++) if (s->rates_mhz[i] < lowest) lowest = s->rates_mhz[i];
+	for (unsigned i = 0; i < s->n_rates; i++)
+		if (s->rates_mhz[i] < lowest)
+			lowest = s->rates_mhz[i];
 	for (unsigned i = 0; i < s->n_rates; i++) {
 		unsigned hz = (s->rates_mhz[i] + 500) / 1000;
-		if (s->rates_mhz[i] == lowest || try_codec(s, &p, 3, (int)hz, true) == 0) s->rates_mhz[keep++] = s->rates_mhz[i];
-		else LOGI("the decoder cannot hold %u Hz: not offered", hz);
+		if (s->rates_mhz[i] == lowest || try_codec(s, &p, 3, (int)hz, true) == 0)
+			s->rates_mhz[keep++] = s->rates_mhz[i];
+		else
+			LOGI("the decoder cannot hold %u Hz: not offered", hz);
 	}
 	s->n_rates = keep;
 }
 
-/* vrecv's decode callback: copy the access unit into a free codec input buffer. Non-zero means the decoder could not take it,
- * which makes the receiver ask for an IDR. */
+/* vrecv's decode callback: copy the access unit into a free codec input buffer. Non-zero means the decoder could not
+ * take it, which makes the receiver ask for an IDR. */
 static int decode_cb(const struct vrecv_frame *f, void *user)
 {
 	struct session *s = user;
-	if (!s->codec || atomic_load(&s->decoder_failed)) return -1;
+	if (!s->codec || atomic_load(&s->decoder_failed))
+		return -1;
 	{
 		uint64_t t = net_now_us();
 		if (s->last_arrival_us && s->n_arrivals < 1024) {
@@ -276,30 +330,40 @@ static int decode_cb(const struct vrecv_frame *f, void *user)
 		}
 		s->last_arrival_us = t;
 	}
-	/* A hardware decoder has only a few input buffers. Refusing a frame breaks the reference chain and costs a keyframe, so wait
-	 * a little (showing finished pictures meanwhile, which is what frees buffers) before giving up. */
+	/* A hardware decoder has only a few input buffers. Refusing a frame breaks the reference chain and costs a
+	 * keyframe, so wait a little (showing finished pictures meanwhile, which is what frees buffers) before giving
+	 * up. */
 	ssize_t idx = AMediaCodec_dequeueInputBuffer(s->codec, 0);
-	/* the first frames after start() may find the decoder still warming up: give them a lot longer than steady state */
+	/* the first frames after start() may find the decoder still warming up: give them a lot longer than steady
+	 * state */
 	for (int i = 0, tries = s->decoded < 8 ? 60 : 6; idx < 0 && i < tries; i++) {
 		drain_output(s);
 		idx = AMediaCodec_dequeueInputBuffer(s->codec, 1000);
 	}
-	if (idx < 0) { s->input_refused++; return -1; }
+	if (idx < 0) {
+		s->input_refused++;
+		return -1;
+	}
 	size_t cap = 0;
 	uint8_t *buf = AMediaCodec_getInputBuffer(s->codec, (size_t)idx, &cap);
-	if (!buf || cap < f->size) { AMediaCodec_queueInputBuffer(s->codec, (size_t)idx, 0, 0, 0, 0); return -1; }
+	if (!buf || cap < f->size) {
+		AMediaCodec_queueInputBuffer(s->codec, (size_t)idx, 0, 0, 0, 0);
+		return -1;
+	}
 	memcpy(buf, f->data, f->size);
-	if (AMediaCodec_queueInputBuffer(s->codec, (size_t)idx, 0, f->size, f->capture_us, 0) != AMEDIA_OK) return -1;
+	if (AMediaCodec_queueInputBuffer(s->codec, (size_t)idx, 0, f->size, f->capture_us, 0) != AMEDIA_OK)
+		return -1;
 	s->in_pts[s->decoded % 64] = f->capture_us;
 	s->in_time_us[s->decoded % 64] = net_now_us();
 	s->decoded++;
 	return 0;
 }
 
-/* Presents decoded pictures on a regular grid of display times. A picture that is ready is not shown "now" (the display then
- * takes it at whatever refresh comes next, and a second picture ready in the same moment replaces it): each gets the next free
- * slot, one frame interval after the previous, and SurfaceFlinger shows it at the vsync at or after that time. Only when the
- * backlog is more than one frame deep (the decoder was stalled and caught up) are the oldest pictures dropped. */
+/* Presents decoded pictures on a regular grid of display times. A picture that is ready is not shown "now" (the display
+ * then takes it at whatever refresh comes next, and a second picture ready in the same moment replaces it): each gets
+ * the next free slot, one frame interval after the previous, and SurfaceFlinger shows it at the vsync at or after that
+ * time. Only when the backlog is more than one frame deep (the decoder was stalled and caught up) are the oldest
+ * pictures dropped. */
 static uint64_t mono_ns(void)
 {
 	struct timespec t;
@@ -309,14 +373,17 @@ static uint64_t mono_ns(void)
 
 static void drain_output(struct session *s)
 {
-	if (!s->codec) return;
+	if (!s->codec)
+		return;
 	AMediaCodecBufferInfo info;
 	uint64_t drain_now_us = net_now_us(), since_drain_us = s->last_drain_us ? drain_now_us - s->last_drain_us : 0;
 	s->last_drain_us = drain_now_us;
 	for (int guard = 0; guard < 16; guard++) {
 		ssize_t idx = AMediaCodec_dequeueOutputBuffer(s->codec, &info, 0);
-		if (idx == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED || idx == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) continue;
-		if (idx == AMEDIACODEC_INFO_TRY_AGAIN_LATER) break;
+		if (idx == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED || idx == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED)
+			continue;
+		if (idx == AMEDIACODEC_INFO_TRY_AGAIN_LATER)
+			break;
 		if (idx < 0) {
 			LOGE("decoder output error %zd", idx);
 			atomic_store(&s->decoder_failed, true);
@@ -325,13 +392,18 @@ static void drain_output(struct session *s)
 		for (unsigned k = 0; k < 64; k++) /* when did this picture go in? */
 			if (s->in_pts[k] == (uint64_t)info.presentationTimeUs && s->in_time_us[k]) {
 				uint32_t took = (uint32_t)(net_now_us() - s->in_time_us[k]);
-				if (s->n_dec < 1024) s->dec_us[s->n_dec++] = took;
+				if (s->n_dec < 1024)
+					s->dec_us[s->n_dec++] = took;
 				unsigned prev = atomic_load(&s->dec_recent_us);
-				while (took > prev && !atomic_compare_exchange_weak(&s->dec_recent_us, &prev, took)) {}
+				while (took > prev && !atomic_compare_exchange_weak(&s->dec_recent_us, &prev, took)) {
+				}
 				s->outputs++;
-				if (took > 60000 && s->slow_logged < 60) { /* which is slow: the decoder, or whoever collects its pictures? */
+				if (took > 60000 &&
+				    s->slow_logged <
+					    60) { /* which is slow: the decoder, or whoever collects its pictures? */
 					s->slow_logged++;
-					LOGI("SLOW decode %.1f ms, previous drain %.1f ms ago, %llu frames in flight", took / 1000.0, since_drain_us / 1000.0,
+					LOGI("SLOW decode %.1f ms, previous drain %.1f ms ago, %llu frames in flight",
+					     took / 1000.0, since_drain_us / 1000.0,
 					     (unsigned long long)(s->decoded - s->outputs));
 				}
 				s->in_time_us[k] = 0;
@@ -339,7 +411,8 @@ static void drain_output(struct session *s)
 			}
 		uint64_t now = mono_ns(), step = s->frame_ns ? s->frame_ns : 16666667;
 		uint64_t slot = s->next_slot_ns > now ? s->next_slot_ns : now;
-		if (slot > now + step + step / 2) { /* more than one frame behind: skip this picture so the grid catches up (latency over smoothness) */
+		if (slot > now + step + step / 2) { /* more than one frame behind: skip this picture so the grid catches
+						       up (latency over smoothness) */
 			AMediaCodec_releaseOutputBuffer(s->codec, (size_t)idx, false);
 			s->dropped_in_drain++;
 			continue;
@@ -358,10 +431,14 @@ static void drain_output(struct session *s)
 		uint64_t t = slot / 1000;
 		if (s->last_render_us) {
 			uint64_t d = t - s->last_render_us;
-			if (s->n_intervals < 1024) s->intervals_us[s->n_intervals++] = (uint32_t)(d > 4000000 ? 4000000 : d);
-			if (d > 25000) s->over25++;
-			if (d > 40000) s->over40++;
-			if (d > 70000) s->over70++;
+			if (s->n_intervals < 1024)
+				s->intervals_us[s->n_intervals++] = (uint32_t)(d > 4000000 ? 4000000 : d);
+			if (d > 25000)
+				s->over25++;
+			if (d > 40000)
+				s->over40++;
+			if (d > 70000)
+				s->over70++;
 		}
 		s->last_render_us = t;
 	}
@@ -378,9 +455,12 @@ static int send_hello(struct session *s, struct net_ctl *ctl, uint16_t type)
 	h.native_height = (uint16_t)s->height;
 	h.orientation = s->height > s->width ? 1 : 0;
 	h.density_dpi = (uint16_t)s->dpi;
-	for (unsigned i = 0; i < s->n_rates && i < PROTO_MAX_RATES; i++) h.refresh_mhz[h.n_refresh++] = s->rates_mhz[i];
-	if (s->codecs & (1u << PROTO_CODEC_HEVC)) h.codecs[h.n_codecs++] = PROTO_CODEC_HEVC;
-	if (s->codecs & (1u << PROTO_CODEC_H264)) h.codecs[h.n_codecs++] = PROTO_CODEC_H264;
+	for (unsigned i = 0; i < s->n_rates && i < PROTO_MAX_RATES; i++)
+		h.refresh_mhz[h.n_refresh++] = s->rates_mhz[i];
+	if (s->codecs & (1u << PROTO_CODEC_HEVC))
+		h.codecs[h.n_codecs++] = PROTO_CODEC_HEVC;
+	if (s->codecs & (1u << PROTO_CODEC_H264))
+		h.codecs[h.n_codecs++] = PROTO_CODEC_H264;
 	h.max_touch_points = 10;
 	h.max_udp_payload = 1472;
 	snprintf(h.app_version, sizeof h.app_version, "0.1");
@@ -390,14 +470,18 @@ static int send_hello(struct session *s, struct net_ctl *ctl, uint16_t type)
 }
 
 /* a datagram to the PC: sealed with the session keys, sent on the connected USB socket or to the PC's UDP port */
-static ssize_t dsend(struct session *s, int ufd, struct sec_udp *udp, const struct sockaddr_in *to, const uint8_t *buf, size_t n)
+static ssize_t dsend(struct session *s, int ufd, struct sec_udp *udp, const struct sockaddr_in *to, const uint8_t *buf,
+		     size_t n)
 {
 	uint8_t tmp[2048 + SEC_UDP_OVERHEAD];
-	if (n > 2048) return -1;
+	if (n > 2048)
+		return -1;
 	memcpy(tmp, buf, n);
 	int sn = sec_udp_seal(udp, tmp, n, sizeof tmp);
-	if (sn < 0) return -1;
-	if (s->usb_fd >= 0) return send(ufd, tmp, (size_t)sn, MSG_DONTWAIT);
+	if (sn < 0)
+		return -1;
+	if (s->usb_fd >= 0)
+		return send(ufd, tmp, (size_t)sn, MSG_DONTWAIT);
 	return sendto(ufd, tmp, (size_t)sn, 0, (const struct sockaddr *)to, sizeof *to);
 }
 
@@ -410,13 +494,22 @@ static void *run(void *arg)
 		atomic_store(&s->stage, STAGE_USB_WAIT);
 		set_status(s, "connected over USB, waiting for the PC");
 		int e = usbmux_start(s->usb_fd, s->usb_fd, USBMUX_LINK_BLOCKING_READ, &mux, &cfd, &usb_dgram);
-		if (e) { set_status(s, "cannot start the USB link: %s", strerror(-e)); atomic_store(&s->finished, true); return NULL; }
+		if (e) {
+			set_status(s, "cannot start the USB link: %s", strerror(-e));
+			atomic_store(&s->finished, true);
+			return NULL;
+		}
 		fcntl(usb_dgram, F_SETFL, fcntl(usb_dgram, F_GETFL) | O_NONBLOCK);
 	} else {
 		atomic_store(&s->stage, STAGE_CONNECTING);
 		set_status(s, "connecting to %s:%u", s->host, s->port);
-		cfd = net_tcp_connect_cancellable(s->host, s->port, 10000, session_stopped, s); // ends at once when the user cancels
-		if (cfd < 0) { set_status(s, "cannot connect to %s:%u: %s", s->host, s->port, strerror(-cfd)); atomic_store(&s->finished, true); return NULL; }
+		cfd = net_tcp_connect_cancellable(s->host, s->port, 10000, session_stopped,
+						  s); // ends at once when the user cancels
+		if (cfd < 0) {
+			set_status(s, "cannot connect to %s:%u: %s", s->host, s->port, strerror(-cfd));
+			atomic_store(&s->finished, true);
+			return NULL;
+		}
 		net_tune_tcp(cfd);
 	}
 	struct net_ctl ctl;
@@ -426,7 +519,8 @@ static void *run(void *arg)
 	pthread_mutex_unlock(&s->ctl_mu);
 	struct vrecv *vr = NULL;
 	int ufd = -1;
-	if (atomic_load(&s->stop)) goto out; /* stopped before the control socket was registered */
+	if (atomic_load(&s->stop))
+		goto out; /* stopped before the control socket was registered */
 
 	/* ---- the secure handshake: who is the PC, and does it know us? */
 	struct sec_udp udp;
@@ -436,7 +530,11 @@ static void *run(void *arg)
 	{
 		struct identity id;
 		int created, e = identity_load_or_create(s->identity_dir, &id, &created);
-		if (e) { set_status(s, "cannot use this device's key: %s", strerror(-e)); atomic_store(&s->end_kind, 2); goto out; }
+		if (e) {
+			set_status(s, "cannot use this device's key: %s", strerror(-e));
+			atomic_store(&s->end_kind, 2);
+			goto out;
+		}
 		atomic_store(&s->stage, STAGE_SECURING);
 		set_status(s, "securing the connection");
 		e = hs_initiate(&ctl, &id, s->name, 10000, &pc, &udp);
@@ -448,12 +546,16 @@ static void *run(void *arg)
 		}
 		if (e == -EPROTO) {
 			set_status(s, "the PC does not use the secure protocol: update pdispd");
-			/* Over USB the first bytes after a reconnect can be left over from the previous session (seen after the app was restarted):
-			 * the next attempt starts clean, so retry. Over the network a PC that does not speak the protocol will not start to. */
+			/* Over USB the first bytes after a reconnect can be left over from the previous session (seen
+			 * after the app was restarted): the next attempt starts clean, so retry. Over the network a PC
+			 * that does not speak the protocol will not start to. */
 			atomic_store(&s->end_kind, s->usb_fd >= 0 ? 1 : 2);
 			goto out;
 		}
-		if (e) { set_status(s, "the secure handshake failed: %s", strerror(-e)); goto out; }
+		if (e) {
+			set_status(s, "the secure handshake failed: %s", strerror(-e));
+			goto out;
+		}
 		snprintf(pcs_path, sizeof pcs_path, "%s/known_pcs", s->identity_dir);
 		new_pc = keystore_find(pcs_path, pc.pub, NULL, 0) <= 0;
 		char fp[IDENTITY_FINGERPRINT_LEN];
@@ -465,39 +567,67 @@ static void *run(void *arg)
 	const uint8_t *payload;
 	size_t plen;
 	limit_rates_to_decoder(s);
-	if (send_hello(s, &ctl, PROTO_CTL_HELLO) != 0) { set_status(s, "cannot send HELLO"); goto out; }
+	if (send_hello(s, &ctl, PROTO_CTL_HELLO) != 0) {
+		set_status(s, "cannot send HELLO");
+		goto out;
+	}
 	atomic_store(&s->stage, STAGE_MONITOR);
 	set_status(s, "waiting for the PC to create the monitor (%ux%u)", s->width, s->height);
 	int r = 0;
-	while (!atomic_load(&s->stop) && (r = net_ctl_recv(&ctl, &type, &payload, &plen, 200)) == 0) {}
-	if (atomic_load(&s->stop)) goto out;
-	if (r == 1 && type == PROTO_CTL_PAIRING_REQUIRED) { /* the PC asks its user to approve this device: show the code to compare */
+	while (!atomic_load(&s->stop) && (r = net_ctl_recv(&ctl, &type, &payload, &plen, 200)) == 0) {
+	}
+	if (atomic_load(&s->stop))
+		goto out;
+	if (r == 1 && type == PROTO_CTL_PAIRING_REQUIRED) { /* the PC asks its user to approve this device: show the
+							       code to compare */
 		atomic_store(&s->pair_code, pc.sas);
 		atomic_store(&s->stage, STAGE_PAIRING);
 		set_status(s, "Pairing: approve this device on the PC. The code there must be %06u", pc.sas);
-		for (int i = 0; i < 600 && !atomic_load(&s->stop) && (r = net_ctl_recv(&ctl, &type, &payload, &plen, 200)) == 0; i++) {}
-		if (atomic_load(&s->stop)) goto out;
+		for (int i = 0;
+		     i < 600 && !atomic_load(&s->stop) && (r = net_ctl_recv(&ctl, &type, &payload, &plen, 200)) == 0;
+		     i++) {
+		}
+		if (atomic_load(&s->stop))
+			goto out;
 	}
-	if (r != 1) { set_status(s, r == 0 ? "the PC did not answer in time" : "the PC closed the connection"); goto out; }
+	if (r != 1) {
+		set_status(s, r == 0 ? "the PC did not answer in time" : "the PC closed the connection");
+		goto out;
+	}
 	if (type == PROTO_CTL_REJECT) {
 		struct proto_reject rj;
-		if (proto_reject_decode(payload, plen, &rj) == 0) set_status(s, "the PC refused: %s", rj.text);
-		else set_status(s, "the PC refused the connection");
+		if (proto_reject_decode(payload, plen, &rj) == 0)
+			set_status(s, "the PC refused: %s", rj.text);
+		else
+			set_status(s, "the PC refused the connection");
 		atomic_store(&s->end_kind, 2);
 		goto out;
 	}
 	struct proto_setup su;
-	if (type != PROTO_CTL_SETUP || proto_setup_decode(payload, plen, &su) != 0) { set_status(s, "bad SETUP from the PC"); goto out; }
-	if (new_pc) keystore_add(pcs_path, pc.pub, pc.name); /* the PC let us in: remember it */
-	if (su.params.codec >= 32 || !(s->codecs & (1u << su.params.codec))) { set_status(s, "the PC chose a video codec this device did not offer"); atomic_store(&s->end_kind, 2); goto out; }
+	if (type != PROTO_CTL_SETUP || proto_setup_decode(payload, plen, &su) != 0) {
+		set_status(s, "bad SETUP from the PC");
+		goto out;
+	}
+	if (new_pc)
+		keystore_add(pcs_path, pc.pub, pc.name); /* the PC let us in: remember it */
+	if (su.params.codec >= 32 || !(s->codecs & (1u << su.params.codec))) {
+		set_status(s, "the PC chose a video codec this device did not offer");
+		atomic_store(&s->end_kind, 2);
+		goto out;
+	}
 	LOGI("the PC chose %s", codec_label(su.params.codec));
-	if (open_codec(s, &su.params) != 0) { set_status(s, "this device cannot decode the %s stream", codec_label(su.params.codec)); atomic_store(&s->end_kind, 2); goto out; }
+	if (open_codec(s, &su.params) != 0) {
+		set_status(s, "this device cannot decode the %s stream", codec_label(su.params.codec));
+		atomic_store(&s->end_kind, 2);
+		goto out;
+	}
 
-	struct vrecv_config rc = { .session_id = su.session_id, .shard_size = su.params.shard_size };
-	struct vrecv_callbacks rcb = { .decode = decode_cb, .user = s };
+	struct vrecv_config rc = {.session_id = su.session_id, .shard_size = su.params.shard_size};
+	struct vrecv_callbacks rcb = {.decode = decode_cb, .user = s};
 	vr = vrecv_create(&rc, &rcb);
 	ufd = s->usb_fd >= 0 ? usb_dgram : net_udp_bind(0);
-	if (s->usb_fd < 0) net_tune_udp(ufd);
+	if (s->usb_fd < 0)
+		net_tune_udp(ufd);
 	{ /* keyframes arrive as bursts of 100+ packets: the default receive buffer overflows */
 		int rcvbuf = 4 << 20;
 		setsockopt(ufd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof rcvbuf);
@@ -516,10 +646,12 @@ static void *run(void *arg)
 	uint8_t hb[PROTO_PKT_HDR_SIZE], pkt[2048];
 	/* all our datagrams come from one sequence space: it is the AEAD nonce, two counters would reuse nonces */
 	int hn = vrecv_make_packet(vr, PROTO_PKT_HELLO_UDP, NULL, 0, hb, sizeof hb);
-	if (hn > 0) DSEND(hb, (size_t)hn);
+	if (hn > 0)
+		DSEND(hb, (size_t)hn);
 	net_ctl_send(&ctl, PROTO_CTL_READY, NULL, 0);
 
-	uint64_t t0 = net_now_us(), next_fb = t0 + 10000, next_hello = t0 + 100000, next_ping = t0 + 1000000, last_stat = t0;
+	uint64_t t0 = net_now_us(), next_fb = t0 + 10000, next_hello = t0 + 100000, next_ping = t0 + 1000000,
+		 last_stat = t0;
 	unsigned dec_report_us = 0;
 	uint64_t last_rx = t0, last_rendered = 0, last_pong = t0, last_cadence = t0, next_time = 0, last_given_up = 0;
 	timesync_init(&s->ts);
@@ -528,24 +660,28 @@ static void *run(void *arg)
 	atomic_store(&s->stage, STAGE_VIDEO);
 	set_status(s, "connected, waiting for video");
 	while (!atomic_load(&s->stop)) {
-		struct pollfd p[2] = { { .fd = ufd, .events = POLLIN }, { .fd = cfd, .events = POLLIN } };
+		struct pollfd p[2] = {{.fd = ufd, .events = POLLIN}, {.fd = cfd, .events = POLLIN}};
 		poll(p, 2, 2);
 		uint64_t now = net_now_us();
 		for (;;) {
 			ssize_t got = recv(ufd, pkt, sizeof pkt, 0);
-			if (got < 0) break;
+			if (got < 0)
+				break;
 			{ /* only authenticated, fresh datagrams reach the protocol code */
 				int o = sec_udp_open(&udp, pkt, (size_t)got);
-				if (o < 0) continue;
+				if (o < 0)
+					continue;
 				got = o;
 			}
 			last_rx = now;
 			streaming = true;
 			struct proto_pkt_hdr ph;
-			if (got >= PROTO_PKT_HDR_SIZE + 24 && proto_pkt_hdr_read(pkt, (size_t)got, &ph) == 0 && ph.type == PROTO_PKT_TIME_RESP) {
+			if (got >= PROTO_PKT_HDR_SIZE + 24 && proto_pkt_hdr_read(pkt, (size_t)got, &ph) == 0 &&
+			    ph.type == PROTO_PKT_TIME_RESP) {
 				struct proto_time_resp tr;
 				uint64_t t4 = net_now_us();
-				if (proto_time_resp_decode(pkt + PROTO_PKT_HDR_SIZE, (size_t)got - PROTO_PKT_HDR_SIZE, &tr) == 0) {
+				if (proto_time_resp_decode(pkt + PROTO_PKT_HDR_SIZE, (size_t)got - PROTO_PKT_HDR_SIZE,
+							   &tr) == 0) {
 					timesync_add(&s->ts, tr.t1, tr.t2, tr.t3, t4);
 					int64_t off, rtt;
 					if (timesync_estimate(&s->ts, &off, &rtt)) {
@@ -556,16 +692,20 @@ static void *run(void *arg)
 					s->time_resp++;
 				}
 			}
-			if (got >= PROTO_PKT_HDR_SIZE + 4 && proto_pkt_hdr_read(pkt, (size_t)got, &ph) == 0 && ph.type == PROTO_PKT_INPUT_ACK) {
+			if (got >= PROTO_PKT_HDR_SIZE + 4 && proto_pkt_hdr_read(pkt, (size_t)got, &ph) == 0 &&
+			    ph.type == PROTO_PKT_INPUT_ACK) {
 				uint32_t acked;
-				if (proto_u32_decode(pkt + PROTO_PKT_HDR_SIZE, (size_t)got - PROTO_PKT_HDR_SIZE, &acked) == 0) {
+				if (proto_u32_decode(pkt + PROTO_PKT_HDR_SIZE, (size_t)got - PROTO_PKT_HDR_SIZE,
+						     &acked) == 0) {
 					pthread_mutex_lock(&s->in_mu);
 					input_tx_ack(&s->in_tx, acked);
-					if (acked > s->touch_acked) s->touch_acked = acked;
+					if (acked > s->touch_acked)
+						s->touch_acked = acked;
 					pthread_mutex_unlock(&s->in_mu);
 				}
-				/* the PC numbers every datagram it sends, acknowledgements included: leaving this one out of the receiver's accounting
-				 * would read as a lost packet, so every touch or pen stroke would look like packet loss and the PC would cut the bitrate */
+				/* the PC numbers every datagram it sends, acknowledgements included: leaving this one
+				 * out of the receiver's accounting would read as a lost packet, so every touch or pen
+				 * stroke would look like packet loss and the PC would cut the bitrate */
 				vrecv_on_packet(vr, pkt, (size_t)got, now);
 				continue;
 			}
@@ -574,24 +714,39 @@ static void *run(void *arg)
 		if (p[1].revents & (POLLIN | POLLHUP)) {
 			for (;;) {
 				r = net_ctl_recv(&ctl, &type, &payload, &plen, 0);
-				if (r == 0) break;
-				if (r < 0) { set_status(s, "the PC closed the connection"); goto out; }
-				if (type == PROTO_CTL_CLOSE) { set_status(s, "the PC ended the session"); goto out; }
-				if (type == PROTO_CTL_PING) net_ctl_send(&ctl, PROTO_CTL_PONG, payload, plen);
-				else if (type == PROTO_CTL_PONG) last_pong = now;
-				else if (type == PROTO_CTL_BRIGHTNESS) { if (plen == 1 && payload[0] <= 100) atomic_store(&s->brightness, payload[0]); }
-				else if (type == PROTO_CTL_RECONFIGURE) {
+				if (r == 0)
+					break;
+				if (r < 0) {
+					set_status(s, "the PC closed the connection");
+					goto out;
+				}
+				if (type == PROTO_CTL_CLOSE) {
+					set_status(s, "the PC ended the session");
+					goto out;
+				}
+				if (type == PROTO_CTL_PING)
+					net_ctl_send(&ctl, PROTO_CTL_PONG, payload, plen);
+				else if (type == PROTO_CTL_PONG)
+					last_pong = now;
+				else if (type == PROTO_CTL_BRIGHTNESS) {
+					if (plen == 1 && payload[0] <= 100)
+						atomic_store(&s->brightness, payload[0]);
+				} else if (type == PROTO_CTL_RECONFIGURE) {
 					struct proto_stream_params np;
-					if (proto_stream_params_decode(payload, plen, &np) != 0 || open_codec(s, &np) != 0) {
+					if (proto_stream_params_decode(payload, plen, &np) != 0 ||
+					    open_codec(s, &np) != 0) {
 						set_status(s, "cannot follow the PC's display change");
 						goto out;
 					}
 					vrecv_destroy(vr);
-					struct vrecv_config nrc = { .session_id = su.session_id, .shard_size = np.shard_size };
+					struct vrecv_config nrc = {.session_id = su.session_id,
+								   .shard_size = np.shard_size};
 					vr = vrecv_create(&nrc, &rcb);
 					vrecv_set_epoch(vr, np.epoch);
-					sec_udp_set_epoch(&udp, np.epoch); /* sequence numbers restart: new datagram keys */
-					width = np.width; height = np.height;
+					sec_udp_set_epoch(&udp,
+							  np.epoch); /* sequence numbers restart: new datagram keys */
+					width = np.width;
+					height = np.height;
 					net_ctl_send(&ctl, PROTO_CTL_RECONFIGURE_ACK, NULL, 0);
 				}
 			}
@@ -599,39 +754,49 @@ static void *run(void *arg)
 		if (atomic_exchange(&s->decoder_failed, false)) {
 			/* the codec broke (not just a refused frame): rebuild it and ask for a keyframe */
 			struct proto_stream_params cur = su.params;
-			cur.width = (uint16_t)width; cur.height = (uint16_t)height;
-			if (open_codec(s, &cur) != 0) { set_status(s, "the decoder failed"); goto out; }
+			cur.width = (uint16_t)width;
+			cur.height = (uint16_t)height;
+			if (open_codec(s, &cur) != 0) {
+				set_status(s, "the decoder failed");
+				goto out;
+			}
 			vrecv_decoder_error(vr);
 		}
 		drain_output(s);
 		{ /* the UI thread reported a rotation: tell the PC, which answers with RECONFIGURE */
 			unsigned pw = atomic_exchange(&s->pending_w, 0), ph2 = atomic_exchange(&s->pending_h, 0);
 			if (pw && ph2 && (pw != s->width || ph2 != s->height)) {
-				s->width = pw; s->height = ph2;
-				if (send_hello(s, &ctl, PROTO_CTL_DISPLAY_CHANGED) == 0) set_status(s, "display changed to %ux%u, waiting for the PC", pw, ph2);
+				s->width = pw;
+				s->height = ph2;
+				if (send_hello(s, &ctl, PROTO_CTL_DISPLAY_CHANGED) == 0)
+					set_status(s, "display changed to %ux%u, waiting for the PC", pw, ph2);
 			}
 		}
 		vrecv_tick(vr, now);
 		{ /* when does the receiver give up on frames? (startup bursts versus steady state) */
 			const struct vrecv_stats *gs = vrecv_stats(vr);
 			if (gs->frames_given_up != last_given_up) {
-				LOGI("GIVEUP total=%llu (+%llu) at %.2f s into the stream, decoded %llu, refused %llu", (unsigned long long)gs->frames_given_up,
-				     (unsigned long long)(gs->frames_given_up - last_given_up), (now - t0) / 1e6, (unsigned long long)s->decoded,
-				     (unsigned long long)s->input_refused);
+				LOGI("GIVEUP total=%llu (+%llu) at %.2f s into the stream, decoded %llu, refused %llu",
+				     (unsigned long long)gs->frames_given_up,
+				     (unsigned long long)(gs->frames_given_up - last_given_up), (now - t0) / 1e6,
+				     (unsigned long long)s->decoded, (unsigned long long)s->input_refused);
 				last_given_up = gs->frames_given_up;
 			}
 		}
 		if (!streaming && now >= next_hello) { /* until video arrives keep telling the PC where we are */
 			next_hello = now + 100000;
 			hn = vrecv_make_packet(vr, PROTO_PKT_HELLO_UDP, NULL, 0, hb, sizeof hb);
-			if (hn > 0) DSEND(hb, (size_t)hn);
+			if (hn > 0)
+				DSEND(hb, (size_t)hn);
 		}
-		if (streaming && now >= next_time) { /* ask for the PC's clock: every 100 ms at first to settle, then once a second */
+		if (streaming && now >= next_time) { /* ask for the PC's clock: every 100 ms at first to settle, then
+							once a second */
 			next_time = now + (s->time_resp < 5 ? 100000 : 1000000);
 			uint8_t tb[8], tp[PROTO_PKT_HDR_SIZE + 8];
 			if (proto_time_req_encode(net_now_us(), tb, sizeof tb) == 8) {
 				int tn = vrecv_make_packet(vr, PROTO_PKT_TIME_REQ, tb, 8, tp, sizeof tp);
-				if (tn > 0) DSEND(tp, (size_t)tn);
+				if (tn > 0)
+					DSEND(tp, (size_t)tn);
 			}
 		}
 		{ /* the phone's touches: new events at once, unacknowledged ones again every 12 ms */
@@ -641,42 +806,61 @@ static void *run(void *arg)
 			pthread_mutex_unlock(&s->in_mu);
 			if (in_n > 0) {
 				int pn = vrecv_make_packet(vr, PROTO_PKT_INPUT, ib, (size_t)in_n, ip, sizeof ip);
-				if (pn > 0) DSEND(ip, (size_t)pn);
+				if (pn > 0)
+					DSEND(ip, (size_t)pn);
 			}
 		}
 		if (now >= next_fb) {
 			next_fb = now + 10000;
-			{ /* the slowest decode of the last ~100 ms: the newest slow one counts fully, older ones fade out */
+			{ /* the slowest decode of the last ~100 ms: the newest slow one counts fully, older ones fade
+			     out */
 				unsigned recent = atomic_exchange(&s->dec_recent_us, 0);
 				dec_report_us = recent > dec_report_us * 9 / 10 ? recent : dec_report_us * 9 / 10;
 				vrecv_set_decode_x10(vr, dec_report_us / 100);
 			}
 			int fn = vrecv_feedback_packet(vr, now, pkt, sizeof pkt);
-			if (fn > 0) DSEND(pkt, (size_t)fn);
+			if (fn > 0)
+				DSEND(pkt, (size_t)fn);
 		}
 		if (now >= next_ping) {
 			next_ping = now + 1000000;
 			uint8_t tb[8];
-			if (proto_token_encode(now, tb, sizeof tb) == 8) net_ctl_send(&ctl, PROTO_CTL_PING, tb, 8);
+			if (proto_token_encode(now, tb, sizeof tb) == 8)
+				net_ctl_send(&ctl, PROTO_CTL_PING, tb, 8);
 		}
-		if (now - last_pong > 8000000 && streaming) { set_status(s, "lost contact with the PC"); goto out; }
-		if (streaming && now - last_rx > 5000000) { set_status(s, "no data from the PC for 5 s"); goto out; }
+		if (now - last_pong > 8000000 && streaming) {
+			set_status(s, "lost contact with the PC");
+			goto out;
+		}
+		if (streaming && now - last_rx > 5000000) {
+			set_status(s, "no data from the PC for 5 s");
+			goto out;
+		}
 		if (now - last_stat >= 500000) {
 			double secs = (now - last_stat) / 1e6;
 			const struct vrecv_stats *st = vrecv_stats(vr);
-			set_status(s, "%ux%u  %.0f fps  decoded %llu  lost frames %llu  IDR requests %llu  touches %llu/%llu", width, height,
-				   (s->rendered - last_rendered) / secs, (unsigned long long)st->frames_decoded,
-				   (unsigned long long)st->frames_given_up, (unsigned long long)st->idr_decoded,
-				   (unsigned long long)s->touch_pushed, (unsigned long long)s->touch_acked);
+			set_status(
+				s,
+				"%ux%u  %.0f fps  decoded %llu  lost frames %llu  IDR requests %llu  touches %llu/%llu",
+				width, height, (s->rendered - last_rendered) / secs,
+				(unsigned long long)st->frames_decoded, (unsigned long long)st->frames_given_up,
+				(unsigned long long)st->idr_decoded, (unsigned long long)s->touch_pushed,
+				(unsigned long long)s->touch_acked);
 			atomic_store(&s->stage, STAGE_STREAMING);
-			atomic_store(&s->info[0], width); atomic_store(&s->info[1], height);
+			atomic_store(&s->info[0], width);
+			atomic_store(&s->info[1], height);
 			atomic_store(&s->info[2], (unsigned)((s->rendered - last_rendered) / secs * 10.0 + 0.5));
-			atomic_store(&s->info[3], (unsigned)st->frames_decoded); atomic_store(&s->info[4], (unsigned)st->frames_given_up);
+			atomic_store(&s->info[3], (unsigned)st->frames_decoded);
+			atomic_store(&s->info[4], (unsigned)st->frames_given_up);
 			atomic_store(&s->info[5], (unsigned)st->idr_decoded);
-			atomic_store(&s->info[6], (unsigned)s->touch_pushed); atomic_store(&s->info[7], (unsigned)s->touch_acked);
+			atomic_store(&s->info[6], (unsigned)s->touch_pushed);
+			atomic_store(&s->info[7], (unsigned)s->touch_acked);
 			last_stat = now;
 			last_rendered = s->rendered;
-			if (now - last_cadence >= 5000000) { last_cadence = now; report_cadence(s); }
+			if (now - last_cadence >= 5000000) {
+				last_cadence = now;
+				report_cadence(s);
+			}
 		}
 	}
 	/* tell the PC we are leaving */
@@ -686,31 +870,41 @@ static void *run(void *arg)
 		cl.reason = (uint16_t)atomic_load(&s->close_reason);
 		uint8_t cb[64];
 		int cn = proto_close_encode(&cl, cb, sizeof cb);
-		if (cn > 0) net_ctl_send(&ctl, PROTO_CTL_CLOSE, cb, (size_t)cn);
+		if (cn > 0)
+			net_ctl_send(&ctl, PROTO_CTL_CLOSE, cb, (size_t)cn);
 	}
 out:
-	if (atomic_load(&s->stop)) atomic_store(&s->end_kind, 0); /* we asked for it: the app decides what happens next */
+	if (atomic_load(&s->stop))
+		atomic_store(&s->end_kind, 0); /* we asked for it: the app decides what happens next */
 	close_codec(s);
-	if (vr) vrecv_destroy(vr);
-	if (ufd >= 0) close(ufd);
+	if (vr)
+		vrecv_destroy(vr);
+	if (ufd >= 0)
+		close(ufd);
 	pthread_mutex_lock(&s->ctl_mu);
 	s->ctl_fd = -1;
 	pthread_mutex_unlock(&s->ctl_mu);
 	net_ctl_close(&ctl);
-	if (mux) usbmux_stop(mux);
-	/* The accessory descriptor is ours to close. While it stays open Android treats the accessory as in use and ignores the PC's next
-	 * request to switch to it, so a cable pulled and replugged never reconnects. A reader still blocked on it (usbmux detached it) holds
-	 * its own reference to the file and ends when the link does; the thread never reads again after stop, so the number is not reused under it. */
-	if (s->usb_fd >= 0) { close(s->usb_fd); s->usb_fd = -1; }
+	if (mux)
+		usbmux_stop(mux);
+	/* The accessory descriptor is ours to close. While it stays open Android treats the accessory as in use and
+	 * ignores the PC's next request to switch to it, so a cable pulled and replugged never reconnects. A reader
+	 * still blocked on it (usbmux detached it) holds its own reference to the file and ends when the link does; the
+	 * thread never reads again after stop, so the number is not reused under it. */
+	if (s->usb_fd >= 0) {
+		close(s->usb_fd);
+		s->usb_fd = -1;
+	}
 	atomic_store(&s->finished, true);
 	return NULL;
 }
 
-static jlong start_common(JNIEnv *env, jstring host, jint port, jint usb_fd, jobject surface, jint width, jint height, jint dpi,
-			  jintArray rates, jstring name, jstring identity_dir, jint caps, jint codecs)
+static jlong start_common(JNIEnv *env, jstring host, jint port, jint usb_fd, jobject surface, jint width, jint height,
+			  jint dpi, jintArray rates, jstring name, jstring identity_dir, jint caps, jint codecs)
 {
 	struct session *s = calloc(1, sizeof *s);
-	if (!s) return 0;
+	if (!s)
+		return 0;
 	s->usb_fd = usb_fd;
 	atomic_store(&s->brightness, -1);
 	s->ctl_fd = -1;
@@ -719,7 +913,7 @@ static jlong start_common(JNIEnv *env, jstring host, jint port, jint usb_fd, job
 	pthread_mutex_init(&s->in_mu, NULL);
 	atomic_store(&s->end_kind, 1);
 	input_tx_init(&s->in_tx);
-	palm_init(&s->palm, &(struct palm_config){ .enabled = 1 });
+	palm_init(&s->palm, &(struct palm_config){.enabled = 1});
 	s->device_caps = (unsigned)caps;
 	s->codecs = codecs ? (unsigned)codecs : (1u << PROTO_CODEC_HEVC); /* never offer nothing */
 	{
@@ -735,55 +929,76 @@ static jlong start_common(JNIEnv *env, jstring host, jint port, jint usb_fd, job
 	const char *n = (*env)->GetStringUTFChars(env, name, NULL);
 	snprintf(s->name, sizeof s->name, "%s", n);
 	(*env)->ReleaseStringUTFChars(env, name, n);
-	s->port = (unsigned)port; s->width = (unsigned)width; s->height = (unsigned)height; s->dpi = (unsigned)dpi;
+	s->port = (unsigned)port;
+	s->width = (unsigned)width;
+	s->height = (unsigned)height;
+	s->dpi = (unsigned)dpi;
 	jsize nr = (*env)->GetArrayLength(env, rates);
-	if (nr > PROTO_MAX_RATES) nr = PROTO_MAX_RATES;
+	if (nr > PROTO_MAX_RATES)
+		nr = PROTO_MAX_RATES;
 	jint tmp[PROTO_MAX_RATES];
 	(*env)->GetIntArrayRegion(env, rates, 0, nr, tmp);
-	for (jsize i = 0; i < nr; i++) s->rates_mhz[s->n_rates++] = (unsigned)tmp[i];
+	for (jsize i = 0; i < nr; i++)
+		s->rates_mhz[s->n_rates++] = (unsigned)tmp[i];
 	s->window = ANativeWindow_fromSurface(env, surface);
-	if (!s->window) { free(s); return 0; }
-	if (pthread_create(&s->thread, NULL, run, s) != 0) { ANativeWindow_release(s->window); free(s); return 0; }
+	if (!s->window) {
+		free(s);
+		return 0;
+	}
+	if (pthread_create(&s->thread, NULL, run, s) != 0) {
+		ANativeWindow_release(s->window);
+		free(s);
+		return 0;
+	}
 	return (jlong)(intptr_t)s;
 }
 
-JNIEXPORT jlong JNICALL Java_dev_pdisp_PdispNative_nativeStart(JNIEnv *env, jclass cls, jstring host, jint port, jobject surface,
-							      jint width, jint height, jint dpi, jintArray rates, jstring name, jstring identity_dir, jint caps, jint codecs)
+JNIEXPORT jlong JNICALL Java_dev_pdisp_PdispNative_nativeStart(JNIEnv *env, jclass cls, jstring host, jint port,
+							       jobject surface, jint width, jint height, jint dpi,
+							       jintArray rates, jstring name, jstring identity_dir,
+							       jint caps, jint codecs)
 {
 	(void)cls;
 	return start_common(env, host, port, -1, surface, width, height, dpi, rates, name, identity_dir, caps, codecs);
 }
 
 /* `fd` is the descriptor of the open USB accessory; ownership passes to the native side. */
-JNIEXPORT jlong JNICALL Java_dev_pdisp_PdispNative_nativeStartUsb(JNIEnv *env, jclass cls, jint fd, jobject surface, jint width,
-								 jint height, jint dpi, jintArray rates, jstring name, jstring identity_dir, jint caps, jint codecs)
+JNIEXPORT jlong JNICALL Java_dev_pdisp_PdispNative_nativeStartUsb(JNIEnv *env, jclass cls, jint fd, jobject surface,
+								  jint width, jint height, jint dpi, jintArray rates,
+								  jstring name, jstring identity_dir, jint caps,
+								  jint codecs)
 {
 	(void)cls;
 	return start_common(env, NULL, 0, fd, surface, width, height, dpi, rates, name, identity_dir, caps, codecs);
 }
 
-/* Why the session ended on its own: 0 we stopped it, 1 the link failed (the app should try again), 2 it was refused or cannot work (it should not). */
-/* The connection stage, the pairing code and the live numbers (see struct session): int[11] = stage, pair code, info[0..7], then the brightness the PC asked for (-1: none). */
+/* Why the session ended on its own: 0 we stopped it, 1 the link failed (the app should try again), 2 it was refused or
+ * cannot work (it should not). */
+/* The connection stage, the pairing code and the live numbers (see struct session): int[11] = stage, pair code,
+ * info[0..7], then the brightness the PC asked for (-1: none). */
 JNIEXPORT jintArray JNICALL Java_dev_pdisp_PdispNative_nativeInfo(JNIEnv *env, jclass cls, jlong handle)
 {
 	(void)cls;
 	struct session *s = (struct session *)(intptr_t)handle;
-	jint v[11] = { 0 };
+	jint v[11] = {0};
 	v[10] = -1;
 	if (s) {
 		v[0] = atomic_load(&s->stage);
 		v[1] = (jint)atomic_load(&s->pair_code);
-		for (int i = 0; i < 8; i++) v[2 + i] = (jint)atomic_load(&s->info[i]);
+		for (int i = 0; i < 8; i++)
+			v[2 + i] = (jint)atomic_load(&s->info[i]);
 		v[10] = atomic_load(&s->brightness);
 	}
 	jintArray out = (*env)->NewIntArray(env, 11);
-	if (out) (*env)->SetIntArrayRegion(env, out, 0, 11, v);
+	if (out)
+		(*env)->SetIntArrayRegion(env, out, 0, 11, v);
 	return out;
 }
 
 JNIEXPORT jint JNICALL Java_dev_pdisp_PdispNative_nativeEndKind(JNIEnv *env, jclass cls, jlong handle)
 {
-	(void)env; (void)cls;
+	(void)env;
+	(void)cls;
 	struct session *s = (struct session *)(intptr_t)handle;
 	return s ? atomic_load(&s->end_kind) : 0;
 }
@@ -791,13 +1006,16 @@ JNIEXPORT jint JNICALL Java_dev_pdisp_PdispNative_nativeEndKind(JNIEnv *env, jcl
 /* Stops the session and tells the PC why: reason 0 on purpose, 1 the screen locked, 3 error. */
 JNIEXPORT void JNICALL Java_dev_pdisp_PdispNative_nativeStop(JNIEnv *env, jclass cls, jlong handle, jint reason)
 {
-	(void)env; (void)cls;
+	(void)env;
+	(void)cls;
 	struct session *s = (struct session *)(intptr_t)handle;
-	if (!s) return;
+	if (!s)
+		return;
 	atomic_store(&s->close_reason, reason);
 	atomic_store(&s->stop, true);
 	pthread_mutex_lock(&s->ctl_mu); /* a handshake can block for 10 s: the UI thread must not wait that long */
-	if (s->ctl_fd >= 0) shutdown(s->ctl_fd, SHUT_RDWR);
+	if (s->ctl_fd >= 0)
+		shutdown(s->ctl_fd, SHUT_RDWR);
 	pthread_mutex_unlock(&s->ctl_mu);
 	pthread_join(s->thread, NULL);
 	ANativeWindow_release(s->window);
@@ -819,41 +1037,53 @@ JNIEXPORT jstring JNICALL Java_dev_pdisp_PdispNative_nativeStatus(JNIEnv *env, j
 
 JNIEXPORT jboolean JNICALL Java_dev_pdisp_PdispNative_nativeFinished(JNIEnv *env, jclass cls, jlong handle)
 {
-	(void)env; (void)cls;
+	(void)env;
+	(void)cls;
 	struct session *s = (struct session *)(intptr_t)handle;
 	return !s || atomic_load(&s->finished);
 }
 
-JNIEXPORT void JNICALL Java_dev_pdisp_PdispNative_nativeDisplayChanged(JNIEnv *env, jclass cls, jlong handle, jint width, jint height)
+JNIEXPORT void JNICALL Java_dev_pdisp_PdispNative_nativeDisplayChanged(JNIEnv *env, jclass cls, jlong handle,
+								       jint width, jint height)
 {
-	(void)env; (void)cls;
+	(void)env;
+	(void)cls;
 	struct session *s = (struct session *)(intptr_t)handle;
-	if (!s || width <= 0 || height <= 0) return;
+	if (!s || width <= 0 || height <= 0)
+		return;
 	atomic_store(&s->pending_h, (unsigned)height);
 	atomic_store(&s->pending_w, (unsigned)width);
 }
 
 /* Palm rejection settings: on or off, and the contact size (in pixels) above which a contact is a palm. */
-JNIEXPORT void JNICALL Java_dev_pdisp_PdispNative_nativeSetPalmRejection(JNIEnv *env, jclass cls, jlong handle, jboolean enabled, jint palm_size_px)
+JNIEXPORT void JNICALL Java_dev_pdisp_PdispNative_nativeSetPalmRejection(JNIEnv *env, jclass cls, jlong handle,
+									 jboolean enabled, jint palm_size_px)
 {
-	(void)env; (void)cls;
+	(void)env;
+	(void)cls;
 	struct session *s = (struct session *)(intptr_t)handle;
-	if (!s) return;
+	if (!s)
+		return;
 	pthread_mutex_lock(&s->in_mu);
 	s->palm.cfg.enabled = enabled ? 1 : 0;
 	s->palm.cfg.palm_size_px = palm_size_px > 0 ? (unsigned)palm_size_px : 0;
 	pthread_mutex_unlock(&s->in_mu);
 }
 
-/* One contact event from the UI thread. kind: 0 down, 1 move, 2 up, 3 cancel, 4 hover (pen near, `pressure` = distance), 5 button;
- * x and y are fractions of the screen scaled to 0..65535; tool: 0 finger, 1 stylus, 2 eraser; buttons: bit 0 barrel, bit 1 second;
- * tilt in degrees; size_px is the contact's major axis; flags: 1 palm tool, 2 cancelled. */
-JNIEXPORT void JNICALL Java_dev_pdisp_PdispNative_nativeTouch(JNIEnv *env, jclass cls, jlong handle, jint kind, jint pointer_id, jint x, jint y,
-							     jint pressure, jint tool, jint buttons, jint tilt_x, jint tilt_y, jint size_px, jint flags)
+/* One contact event from the UI thread. kind: 0 down, 1 move, 2 up, 3 cancel, 4 hover (pen near, `pressure` =
+ * distance), 5 button; x and y are fractions of the screen scaled to 0..65535; tool: 0 finger, 1 stylus, 2 eraser;
+ * buttons: bit 0 barrel, bit 1 second; tilt in degrees; size_px is the contact's major axis; flags: 1 palm tool, 2
+ * cancelled. */
+JNIEXPORT void JNICALL Java_dev_pdisp_PdispNative_nativeTouch(JNIEnv *env, jclass cls, jlong handle, jint kind,
+							      jint pointer_id, jint x, jint y, jint pressure, jint tool,
+							      jint buttons, jint tilt_x, jint tilt_y, jint size_px,
+							      jint flags)
 {
-	(void)env; (void)cls;
+	(void)env;
+	(void)cls;
 	struct session *s = (struct session *)(intptr_t)handle;
-	if (!s || kind < 0 || kind > 5 || pointer_id < 0 || pointer_id > 255) return;
+	if (!s || kind < 0 || kind > 5 || pointer_id < 0 || pointer_id > 255)
+		return;
 	struct palm_input in;
 	memset(&in, 0, sizeof in);
 	struct proto_input_event *e = &in.ev;
@@ -873,6 +1103,9 @@ JNIEXPORT void JNICALL Java_dev_pdisp_PdispNative_nativeTouch(JNIEnv *env, jclas
 	struct proto_input_event out[PALM_MAX_OUT];
 	pthread_mutex_lock(&s->in_mu);
 	unsigned n = palm_filter(&s->palm, &in, out);
-	for (unsigned i = 0; i < n; i++) { input_tx_push(&s->in_tx, out[i]); s->touch_pushed++; }
+	for (unsigned i = 0; i < n; i++) {
+		input_tx_push(&s->in_tx, out[i]);
+		s->touch_pushed++;
+	}
 	pthread_mutex_unlock(&s->in_mu);
 }
