@@ -6,7 +6,7 @@ do what the loss recovery needs: predicting from an older frame than the previou
 1. Plain support: `ffmpeg -vaapi_device /dev/dri/renderD128 -f lavfi -i testsrc2=size=1280x800:rate=90 -t 1 -vf format=nv12,hwupload -c:v h264_vaapi -bf 0 -f h264 out.h264`
    works on both render nodes. The driver reports CQP, CBR, VBR and QVBR, packed headers 0x1f (sequence, picture, slice, misc, raw), one reference in P.
    `-bsf:v trace_headers` on that output gave the template for the SPS, PPS and slice headers (High profile, CABAC, 8x8 transform, POC type 2).
-2. Our own libva code (`daemon/h264_headers.c`, `daemon/encoder.c`, driven by `tests/enc_synth -C h264`): the first encode decoded without a warning (30 of 30 frames).
+2. Our own libva code (`daemon/h264_headers.c`, `daemon/encoder_h264.c`, driven by `tests/enc_synth -C h264`): the first encode decoded without a warning (30 of 30 frames).
 3. The question that mattered: `tests/loss_recovery_check.sh build/enc_synth DIR h264` (240 frames of scrolling content, frames removed from the stream before decoding):
 
        ok: short_loss (lost frames 100-103, next frame predicts 5 back, 236 frames identical)

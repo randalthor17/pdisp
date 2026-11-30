@@ -1,7 +1,7 @@
 # Encoder notes (M3)
 
 Direct libva HEVC encode on the RX 9060 XT (Mesa radeonsi 26.3.0, libva 1.24, kernel 6.18.63).
-Code: `daemon/encoder.c`, `daemon/hevc_headers.c`. Check: `tests/m3_encode_check.sh`.
+Code: `daemon/encoder.c` (the shared pipeline), `daemon/encoder_hevc.c`, `daemon/hevc_headers.c`. Check: `tests/m3_encode_check.sh`.
 
 ## Pipeline per frame
 
@@ -75,7 +75,7 @@ Text quality is an M10 item.
 
 ## H.264 (the same encoder, a second codec)
 
-`encoder_config.codec` selects HEVC (default) or H.264. Code: `daemon/h264_headers.c` (SPS, PPS, slice header), the `_h264` functions in `daemon/encoder.c`.
+`encoder_config.codec` selects HEVC (default) or H.264. Code: `daemon/h264_headers.c` (SPS, PPS, slice header), `daemon/encoder_h264.c` (the backend).
 Checks: `tests/test_h264_headers.c`, `tests/loss_recovery_check.sh <enc_synth> <dir> h264`, `tests/m14_codec_check.sh`, and the m4 loopback test with `-F h264`.
 The stream properties are in `docs/protocol.md` (section 2.4). What was found building it (RX 9060 XT, Mesa 26.3, libva 1.24):
 

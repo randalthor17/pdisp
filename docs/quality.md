@@ -13,7 +13,7 @@ lower bound on what real text gets. It is not a substitute for looking at a real
 Before: after the screen stopped changing the daemon sent nothing more, so the last picture stayed as the encoder left it, which at the starting rate
 for dense content is poor (**13.5 dB**, visible smearing along strokes). Now, once the screen has not changed for 150 ms, the daemon encodes the same
 screen again up to 40 times (50 ms apart), each a P-frame that improves on the last: minimum QP 4 instead of 10, a budget of 50% of the normal peak
-rate, starting QP 22 (`encoder_set_refine`, `daemon/pdispd.c`). A new capture stops it at once and the next change starts a new round.
+rate, starting QP 22 (`encoder_set_refine`, `daemon/pdispd_session.c`). A new capture stops it at once and the next change starts a new round.
 
 | Setting (text page, loopback) | PSNR after refinement |
 |---|---|
@@ -147,7 +147,7 @@ series only. The 6.6 Mbit/s collapse itself did not happen again in the runs aft
 3. Not done: choosing the rate by itself from the link quality (starting at 60 and trying higher), and a per-transport default.
 
 ## Real text (loopback)
-`tests/m10_real_text_check.sh` (opt-in, `PDISP_TEST_WINDOWS=1`: it opens a kitty window and moves it fullscreen to the virtual output) shows `daemon/pdispd.c`
+`tests/m10_real_text_check.sh` (opt-in, `PDISP_TEST_WINDOWS=1`: it opens a kitty window and moves it fullscreen to the virtual output) shows `daemon/pdispd_session.c`
 in a terminal (font size 11, cursor blink off) at 2304x1440 and compares the viewer's decoded snapshot with the screen as the daemon captured it. The
 daemon writes that reference when `PDISP_DUMP_FRAME=<file.ppm>` is set (a debug aid: the exact frame the encoder was given; the compositor's own screenshot
 was not used because it also overwrites the clipboard).

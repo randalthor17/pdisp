@@ -23,7 +23,7 @@ the output's identity stable. In niri, windows of a removed output move to anoth
 output returns. (Not yet checked here with real windows; see "Not verified" below.)
 
 ## The daemon
-`pdispd` runs one loop for its whole life (`acquire_peer`, `serve`, `teardown_output` in `daemon/pdispd.c`): wait for a phone (listening on the
+`pdispd` runs one loop for its whole life (`acquire_peer`, `serve`, `teardown_output` in `daemon/pdispd_session.c` and `daemon/pdispd_mode.c`): wait for a phone (listening on the
 network, or polling for the accessory on USB, in half-second slices so the display keeps being serviced), serve it, then decide as in the
 table. While the monitor waits for a lost phone the daemon keeps servicing the evdi device (so compositor updates never back up) but does
 not encode. `-o` serves one session and exits, `-S` stops after a time.
