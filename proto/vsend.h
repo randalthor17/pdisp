@@ -92,6 +92,9 @@ uint64_t vsend_rtt_us(const struct vsend *vs);
 
 /* Rate adaptation output: the encoder's target bitrate and the FEC overhead to use for the next frames. */
 uint32_t vsend_bitrate_kbps(const struct vsend *vs);
+/* What the sender actually puts on the link, in kbit/s, smoothed over about 0.2 s (every packet counts: video, repairs,
+ * keep-alives). */
+uint32_t vsend_sent_kbps(const struct vsend *vs);
 /* true while the phone reports a slow decode (50 ms or more): the sender then holds the rate instead of cutting it */
 bool vsend_phone_slow(const struct vsend *vs);
 unsigned vsend_fec_percent(const struct vsend *vs);

@@ -23,7 +23,7 @@ void conf_load(struct pdispd *x)
 			continue;
 		}
 		unsigned v = (unsigned)strtoul(val, NULL, 10);
-		if (!strcmp(line, "refresh_cap_hz") && !(x->cli_set & CONF_R) && v >= 24 && v <= 480)
+		if (!strcmp(line, "refresh_cap_hz") && !(x->cli_set & CONF_R) && (v == 0 || (v >= 24 && v <= 480)))
 			x->C.max_hz_mhz = v * 1000;
 		else if (!strcmp(line, "bitrate_kbps") && !(x->cli_set & CONF_B) && v >= 1000 && v <= 200000)
 			x->C.bitrate = v;
@@ -85,7 +85,7 @@ int op_set_config(void *user, const char *key, const char *value, char *err, siz
 		return -EINVAL;
 	}
 	if (!strcmp(key, "refresh_cap_hz")) {
-		if (v < 24 || v > 480)
+		if (v != 0 && (v < 24 || v > 480)) /* 0 is auto */
 			goto range;
 		x->C.max_hz_mhz = (unsigned)v * 1000;
 		rates_clear(x); /* a new cap: find the stable rates again */

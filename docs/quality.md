@@ -272,3 +272,24 @@ multiple of 8 and at least 64 (`daemon/codedsize.c`).
   percent"): the viewer decodes 1152x720 at 58 fps with one keyframe, and the picture is the whole desktop at half size. The pixel-exact pattern and stamp
   checks of the normal loopback cannot hold after scaling and are skipped in that variant. Not done: the tray app has no control for it yet, and the
   picture quality and encode time at 90 or 120 Hz were not measured on a phone.
+
+## Auto refresh rate, and the pointer-wiggle case (Tab S9 FE over Wi-Fi, real session, 2026-11-30)
+
+Step 5 of the high-refresh work: the default cap is now auto (the device's best rate, 90 Hz on this tablet), with the governor stepping down and a slow
+upward probe (`docs/lifecycle.md`). A real session with a test build (own config directory, a throwaway daemon, the live niri session) showed three things.
+
+1. **The target bitrate collapsed whenever the pointer moved on a still screen, and the governor then called 90 Hz a failure.** The pointer makes a stream of tiny
+   pictures at the full 90 a second. Wi-Fi delay rose (the phone reported 70 to 200 ms), the controller counted that as congestion and cut the target by up to
+   40% every 100 ms, and capped it at 85% of the phone's receive rate, which for tiny pictures is 0.6 Mbit/s: 40 fell to the 2 Mbit/s floor within two seconds
+   while the daemon was sending about 1. `low_rate` (target under 6 Mbit/s) then marked the ticks bad and 90 Hz was dropped to 60.
+   Fixed in `proto/vsend.c`: the sender measures what it really puts on the link (`vsend_sent_kbps`, shown in the daemon log as "sending N"), and a cut for delay
+   or loss needs that to be at least a third of the target and to have lasted 3 seconds (the first seconds of a load are a wake-up: keyframes and late frames).
+   Tested in `tests/test_stream.c`. After the fix the target stayed at 40 Mbit/s through the whole wiggle.
+2. **The governor excuses the wake-up.** The first three busy ticks after a nearly still stretch (under 35% of the frames the rate would give), after the
+   session starts and after a reconfiguration prove nothing and are skipped (`ratestep_tick`, tested). Decisions take up to 6 s longer after those events.
+3. **What is left is real: 90 Hz with the pointer moving does not hold on this tablet over this Wi-Fi.** In the run after the fixes, 14 s of wiggling gave 223 lost
+   frames, 24 keyframes, the phone's one-way delay at 115 to 217 ms and decode up to 65 ms while the daemon sent 2 to 15 Mbit/s; the governor then stepped down
+   to 60 Hz, where the same wiggling was clean (0 lost, 3 ms). The full-motion pattern at 90 Hz is clean on the same link (35 Mbit/s of steady traffic, see
+   above), so the link can carry the rate; what differs is sparse traffic at 90 pictures a second. Suspects, not tested: the tablet's Wi-Fi radio or CPU
+   dropping into idle states between sparse packets, and the keyframes that follow the first losses adding bursts. Not tried: the same wiggle over USB, or with
+   a steady filler stream to keep the radio busy.

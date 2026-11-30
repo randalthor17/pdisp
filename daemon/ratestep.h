@@ -12,6 +12,8 @@
 #define RATESTEP_SEVERE_IDR 3	 /* keyframes forced by unresolved frames in one tick that make it severe */
 #define RATESTEP_SEVERE_RUN 2	 /* severe ticks in a row that step down at once (about 4 s) */
 #define RATESTEP_STABLE_TICKS 10 /* ticks of activity without trouble (20 s) before the rate counts as found */
+#define RATESTEP_SEVERE_LOST                                                                                           \
+	15 /* frames the receiver reports lost in one tick (about 8% at 90 Hz) that make it severe too */
 
 struct ratestep_sample {
 	bool active;		 /* frames were being sent in this tick (a static screen proves nothing) */
@@ -41,5 +43,14 @@ enum ratestep_action ratestep_tick(struct ratestep *r, const struct ratestep_sam
 
 /* The next lower rate (millihertz) the device offers, at least `floor_mhz`; 0 if there is none. */
 unsigned ratestep_next_lower(const uint32_t *offered_mhz, int n, unsigned current_mhz, unsigned floor_mhz);
+
+/* The next higher rate (millihertz) the device offers, at most `ceiling_mhz` (0 = no ceiling); 0 if there is none. Used
+ * to probe upwards once a lower rate has proved stable. */
+unsigned ratestep_next_higher(const uint32_t *offered_mhz, int n, unsigned current_mhz, unsigned ceiling_mhz);
+
+/* Whether a rate learned under the cap `learned_cap_hz` still answers today's question under `cap_hz`: a learned rate
+ * holds if it was found under a cap at least as high as today's. A cap of 0 is "auto" (no cap, the device's best rate),
+ * higher than every number. */
+bool ratestep_cap_covers(unsigned learned_cap_hz, unsigned cap_hz);
 
 #endif

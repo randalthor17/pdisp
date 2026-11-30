@@ -5,6 +5,7 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdatomic.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -98,6 +99,9 @@ struct daemon {
 	uint64_t ack_deadline_us;
 	bool new_epoch_pending; /* the next frame is the first of a new epoch */
 	bool force_idr;
+	int idr_cause;		 /* why force_idr was set: 1 unresolved frames, 2 the phone asked */
+	uint64_t idr_why[4];	 /* keyframes sent after the first: unresolved frames, asked by the phone, no reference
+				    left, other */
 	uint64_t refresh_due_us; /* re-encode the current screen at this time if nothing new arrived (0 = none) */
 	uint64_t refine_due_us;	 /* when the next refinement of a static screen is due (0 = none) */
 	uint64_t dump_due_us; /* debug (PDISP_DUMP_FRAME): when to write the captured screen to a file, a second after
@@ -107,6 +111,7 @@ struct daemon {
 	uint64_t frames_encoded, frames_skipped, idr_frames, submit_failures, send_errors, sent_packets, reconfigs,
 		pongs;
 	double encode_ms_sum, encode_ms_max;
+	size_t iv_max_size; /* the largest picture of this report interval, in bytes */
 	double iv_up, iv_conv, iv_enc,
 		iv_max; /* this report interval: summed upload, convert and encode ms, slowest frame */
 	unsigned iv_n;
@@ -135,6 +140,9 @@ struct pdispd {
 	struct ratestep rs;
 	uint64_t prev_frames, prev_lost, prev_pkts, prev_rep; /* the counters at the last rate-governor tick */
 	unsigned prev_idr;
+	uint64_t probe_due_us;	   /* when to try the next higher rate (0: not planned); set once the current rate has
+				      proved stable */
+	unsigned probe_failed_mhz; /* a rate that was not healthy this session: not tried again */
 	uint32_t prev_presented, prev_dropped; /* the phone's counters and the time of the last report line */
 	uint64_t prev_present_us;
 	struct proto_hello hello;   /* the device's HELLO, to pick another mode from */

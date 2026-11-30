@@ -16,7 +16,7 @@ enum ratestep_action ratestep_tick(struct ratestep *r, const struct ratestep_sam
 	bool bad = s->idr_unresolved > 0 || s->frames_lost > 0 || s->phone_slow || s->low_rate ||
 		   (s->heavy_repair && s->queue_high); /* repairs alone are the error correction doing its job: trouble
 							  only when the delay shows */
-	bool severe = s->idr_unresolved >= RATESTEP_SEVERE_IDR;
+	bool severe = s->idr_unresolved >= RATESTEP_SEVERE_IDR || s->frames_lost >= RATESTEP_SEVERE_LOST;
 	memmove(r->bad, r->bad + 1, RATESTEP_WINDOW - 1);
 	r->bad[RATESTEP_WINDOW - 1] = bad ? 1 : 0;
 	r->good_run = bad ? 0 : r->good_run + 1;
@@ -46,4 +46,21 @@ unsigned ratestep_next_lower(const uint32_t *offered_mhz, int n, unsigned curren
 		if (offered_mhz[i] < current_mhz && offered_mhz[i] >= floor_mhz && offered_mhz[i] > best)
 			best = offered_mhz[i];
 	return best;
+}
+
+unsigned ratestep_next_higher(const uint32_t *offered_mhz, int n, unsigned current_mhz, unsigned ceiling_mhz)
+{
+	unsigned best = 0;
+	for (int i = 0; i < n; i++)
+		if (offered_mhz[i] > current_mhz && (!ceiling_mhz || offered_mhz[i] <= ceiling_mhz) &&
+		    (!best || offered_mhz[i] < best))
+			best = offered_mhz[i];
+	return best;
+}
+
+bool ratestep_cap_covers(unsigned learned_cap_hz, unsigned cap_hz)
+{
+	if (!learned_cap_hz)
+		return true; /* learned with no cap: nothing is higher */
+	return cap_hz && cap_hz <= learned_cap_hz;
 }

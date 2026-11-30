@@ -667,17 +667,33 @@ static void test_ack_accounting(void)
 
 /* feedback that shows a standing queue (80 ms): with a healthy phone the sender cuts the rate, with a phone that is
  * slow to decode it holds it */
-static uint32_t rate_after_queue(unsigned decode_ms_x10)
+static unsigned g_loss_permille; /* loss to report in rate_after_queue (a test knob) */
+
+static uint32_t rate_after_queue(unsigned decode_ms_x10, unsigned load_kbps)
 {
 	struct vsend_config vc = {
 		.session_id = 0x1234abcd, .bitrate_kbps = 20000, .max_bitrate_kbps = 40000, .min_bitrate_kbps = 1500};
 	struct vsend_callbacks vcb = {0};
 	struct vsend *vs = vsend_create(&vc, &vcb);
 	uint64_t now = 1000000;
-	for (int i = 0; i < 20; i++, now += 120000) {
+	for (int i = 0; i < 60; i++, now += 120000) { // 7.2 s: a load has to last 3 s before it is cut for
+		if (load_kbps) { /* what the sender is putting on the link meanwhile: one picture per step */
+			static uint8_t pic[400000];
+			size_t sz = (size_t)load_kbps * 15; /* kbit/s over 120 ms */
+			memset(pic, 0x42, sz);
+			int src = vsend_submit(vs, (uint32_t)i + 1, PROTO_NO_REF, now, PROTO_VFLAG_IDR, pic,
+					       (uint32_t)sz, now);
+			CHECK(src == 0);
+			uint8_t pk[2048];
+			for (uint64_t t = now; t < now + 120000;
+			     t += 100) /* the pacer releases packets as the clock runs, like the daemon's loop */
+				while (vsend_next_packet(vs, t, pk, sizeof pk) > 0) {
+				}
+		}
 		struct proto_feedback fb;
 		memset(&fb, 0, sizeof fb);
 		fb.queue_delay_us = 80000;
+		fb.loss_permille = (uint16_t)g_loss_permille;
 		fb.recv_kbps = 18000;
 		fb.decode_ms_x10 = (uint16_t)decode_ms_x10;
 		uint8_t pkt[256];
@@ -692,14 +708,39 @@ static uint32_t rate_after_queue(unsigned decode_ms_x10)
 	return r;
 }
 
+/* the delay a stream of tiny pictures sees (the pointer moving over a still screen) is not ours to cure: with 0.5
+ * Mbit/s on the link and 80 ms of delay the target stays where it was, while the same delay with a stream near the
+ * target still cuts it */
+static void test_light_stream(void)
+{
+	printf("  a light stream is not cut for a delay it did not cause: ");
+	uint32_t light = rate_after_queue(100, 500), busy = rate_after_queue(100, 20000);
+	CHECK(light == 20000);
+	CHECK(busy < 12000);
+	printf("target after 7 s of an 80 ms queue: %u kbit/s (0.5 Mbit/s sent), %u kbit/s (20 Mbit/s sent)\n", light,
+	       busy);
+}
+
+/* severe loss at a light load (the wake-up of the radio and the decoder when the pointer starts moving) is the same:
+ * not ours to cure */
+static void test_light_stream_loss(void)
+{
+	printf("  loss at a light load does not cut the target: ");
+	g_loss_permille = 400;
+	uint32_t light = rate_after_queue(100, 500), busy = rate_after_queue(100, 20000);
+	g_loss_permille = 0;
+	CHECK(light == 20000);
+	CHECK(busy < 12000);
+	printf("target after 7 s of 40%% loss: %u kbit/s (0.5 Mbit/s sent), %u kbit/s (20 Mbit/s sent)\n", light, busy);
+}
+
 static void test_phone_slow(void)
 {
 	printf("  a slow phone is not mistaken for a slow network: ");
-	uint32_t healthy = rate_after_queue(100), slow = rate_after_queue(800);
+	uint32_t healthy = rate_after_queue(100, 20000), slow = rate_after_queue(800, 20000);
 	CHECK(healthy < 12000); /* a standing queue cuts the rate */
 	CHECK(slow == 20000);	/* a phone that needs 80 ms per picture leaves it alone */
-	printf("rate after 2.4 s of an 80 ms queue: %u kbit/s (decode 10 ms), %u kbit/s (decode 80 ms)\n", healthy,
-	       slow);
+	printf("rate after 7 s of an 80 ms queue: %u kbit/s (decode 10 ms), %u kbit/s (decode 80 ms)\n", healthy, slow);
 }
 
 /* the phone's presented and dropped counters reach the sender's stats; an older phone without them leaves them unset,
@@ -752,6 +793,8 @@ int main(void)
 	test_decoder_error();
 	test_ack_accounting();
 	test_phone_slow();
+	test_light_stream();
+	test_light_stream_loss();
 	test_presented_counters();
 	if (failures) {
 		fprintf(stderr, "%d check(s) failed\n", failures);

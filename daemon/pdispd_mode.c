@@ -15,9 +15,11 @@ int choose_mode(struct pdispd *x, const struct proto_hello *h, struct edid_param
 	unsigned allowed = x->D.codec_set;
 	if (x->D.codec && (allowed & (1u << x->D.codec)))
 		allowed = 1u << x->D.codec;
-	unsigned cap = x->C.max_hz_mhz;
-	if (x->rate_limit_mhz && x->rate_limit_mhz < cap)
+	unsigned cap = x->C.max_hz_mhz; /* 0: auto, no cap */
+	if (x->rate_limit_mhz && (!cap || x->rate_limit_mhz < cap))
 		cap = x->rate_limit_mhz;
+	if (!cap)
+		cap = UINT_MAX;
 	struct codec_choice cc = codec_choose(allowed, h->codecs, h->n_codecs, h->refresh_mhz, h->n_refresh, cap);
 	x->D.codec_pref = cc.codec;
 	if (!refresh_mhz) {

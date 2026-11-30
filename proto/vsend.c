@@ -68,6 +68,10 @@ struct vsend {
 	double loss_slow; /* permille, about 200 ms of memory: a 10 ms interval holds ~14 packets, so one loss reads as
 			     71 permille */
 	uint64_t last_adjust_us;
+	uint64_t rate_t_us, rate_bytes; /* the window the sent rate below is measured over */
+	double sent_kbps;   /* what this sender actually puts on the link (all packets), smoothed over about 0.2 s */
+	uint64_t light_us;  /* the last time the stream was light (see adapt): a load that has just become meaningful is
+			       a wake-up burst */
 	unsigned congested; /* consecutive reports with a standing queue */
 	uint64_t last_idr_request_us, last_idr_submit_us;
 	uint64_t last_lost_us, last_decrease_us; /* congestion memory: frames reported lost, last rate cut */
@@ -337,6 +341,11 @@ uint32_t vsend_bitrate_kbps(const struct vsend *vs)
 {
 	return vs->target_kbps;
 }
+
+uint32_t vsend_sent_kbps(const struct vsend *vs)
+{
+	return (uint32_t)(vs->sent_kbps + 0.5);
+}
 bool vsend_phone_slow(const struct vsend *vs)
 {
 	return vs->phone_slow;
@@ -396,11 +405,34 @@ static void adapt(struct vsend *vs, const struct proto_feedback *fb, uint64_t no
 	bool phone_slow = fb->decode_ms_x10 >= 500;
 	vs->phone_slow = phone_slow;
 	vs->congested = !phone_slow && fb->queue_delay_us > 25000 ? vs->congested + 1 : 0;
+	/* what is actually being sent, for judging whether a delay is ours */
+	if (!vs->rate_t_us) {
+		vs->rate_t_us = now_us;
+		vs->rate_bytes = vs->st.bytes;
+	} else if (now_us >= vs->rate_t_us + 100000) {
+		double inst = (double)(vs->st.bytes - vs->rate_bytes) * 8.0 / 1000.0 /
+			      ((double)(now_us - vs->rate_t_us) / 1e6);
+		vs->sent_kbps = vs->sent_kbps * 0.5 + inst * 0.5;
+		vs->rate_t_us = now_us;
+		vs->rate_bytes = vs->st.bytes;
+	}
 	if (now_us < vs->last_adjust_us + 100000)
 		return; /* adjust at most every 100 ms */
 	uint32_t t = vs->target_kbps;
 	bool recent_loss = vs->last_lost_us && now_us < vs->last_lost_us + 500000;
-	if (vs->congested >= 3 || (vs->loss_slow > 200 && !phone_slow)) {
+	/* A delay is only ours to cure when we are sending a meaningful share of the target. A stream of tiny pictures
+	 * (the pointer moving over an otherwise still screen) can see 70 ms of Wi-Fi delay while sending a fraction of
+	 * a megabit; cutting the target for that only starves the next busy moment (it climbs back at 2% per 100 ms)
+	 * and the rate governor then reads the low target as a failed refresh rate. Loss at a light load is the same:
+	 * the FEC share follows it, but lowering a target that is not being used cannot cure it. */
+	const bool our_load = vs->sent_kbps * 3 >= t;
+	if (!our_load)
+		vs->light_us = now_us;
+	/* The first seconds of a load that has just become meaningful are a wake-up: the radio and the decoder leave
+	 * their idle states, the receiver gives up on a few late frames and the keyframes that follow are bursts. That
+	 * passes within a few seconds; saturation does not. Cut only for a load that has lasted. */
+	const bool lasting = now_us >= vs->light_us + 3000000;
+	if (our_load && lasting && (vs->congested >= 3 || (vs->loss_slow > 200 && !phone_slow))) {
 		/* A standing queue (25 ms or more for three reports) or severe loss (above 20%): cut in proportion to
 		 * how deep the queue is, and when it is severe go below what actually got through. */
 		unsigned q_ms = fb->queue_delay_us / 1000;

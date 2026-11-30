@@ -14,6 +14,8 @@ void cb_invalidate(uint32_t lost, void *user)
 void cb_need_idr(void *user)
 {
 	struct pdispd *x = user;
+	if (!x->D.force_idr)
+		x->D.idr_cause = 2; /* the phone asked */
 	x->D.force_idr = true;
 	if (!x->D.refresh_due_us)
 		x->D.refresh_due_us = net_now_us() + 5000;
@@ -68,6 +70,7 @@ static void encode_and_submit(struct pdispd *x, const uint8_t *pixels, int strid
 	if (vsend_must_idr(x->D.vs, now)) { /* the newest frames may all depend on a frame the phone never got */
 		x->D.force_idr = true;
 		x->idr_unres++;
+		x->D.idr_cause = 1; /* too many frames unresolved */
 		LOG("%u frames unresolved, rtt %.1f ms: sending an IDR", vsend_unresolved(x->D.vs),
 		    vsend_rtt_us(x->D.vs) / 1000.0);
 	}
@@ -77,6 +80,10 @@ static void encode_and_submit(struct pdispd *x, const uint8_t *pixels, int strid
 		LOG("encode failed: %s", strerror(-rc));
 		return;
 	}
+	const bool forced = x->D.force_idr;
+	const int cause = x->D.idr_cause;
+	x->D.force_idr = false;
+	x->D.idr_cause = 0;
 	x->D.force_idr = false;
 	x->D.frames_encoded++;
 	double ms = p.upload_ms + p.convert_ms + p.encode_ms;
@@ -87,8 +94,21 @@ static void encode_and_submit(struct pdispd *x, const uint8_t *pixels, int strid
 	x->D.iv_conv += p.convert_ms;
 	x->D.iv_enc += p.encode_ms;
 	x->D.iv_n++;
+	if (p.size > x->D.iv_max_size)
+		x->D.iv_max_size = p.size;
 	if (ms > x->D.iv_max)
 		x->D.iv_max = ms;
+	if (p.idr &&
+	    x->D.frames_encoded > 1) { /* why this keyframe: asked for, or the encoder had no valid reference left */
+		if (forced && cause == 1)
+			x->D.idr_why[0]++;
+		else if (forced && cause == 2)
+			x->D.idr_why[1]++;
+		else if (!forced)
+			x->D.idr_why[2]++; /* every retained picture had been lost */
+		else
+			x->D.idr_why[3]++; /* forced for another reason (a new epoch, the first picture of a session) */
+	}
 	if (p.idr)
 		x->D.idr_frames++;
 	uint32_t id = (uint32_t)p.frame_index;
@@ -340,6 +360,44 @@ int reconfigure(struct pdispd *x, struct net_ctl *ctl, const struct proto_hello 
 	return 0;
 }
 
+/* The rate the daemon would try next, above the current one: the next higher the device offers, within the cap and
+ * within what the chosen codec's decoder holds, and below any rate that was not healthy earlier in this session; 0 if
+ * there is none. */
+static unsigned next_probe_rate(const struct pdispd *x)
+{
+	unsigned ceiling = x->C.max_hz_mhz;
+	for (int i = 0; i < x->hello.n_codecs; i++) {
+		const struct proto_codec_offer *o = &x->hello.codecs[i];
+		if (o->codec == x->D.codec && o->max_refresh_mhz && (!ceiling || o->max_refresh_mhz < ceiling))
+			ceiling = o->max_refresh_mhz;
+	}
+	unsigned higher = ratestep_next_higher(x->hello.refresh_mhz, x->hello.n_refresh, x->D.refresh_mhz, ceiling);
+	if (higher && x->probe_failed_mhz && higher >= x->probe_failed_mhz)
+		return 0;
+	return higher;
+}
+
+/* How long a rate must have been stable before the next higher one is tried: 10 minutes (PDISP_PROBE_SECS changes it,
+ * for experiments). */
+static uint64_t probe_delay_us(void)
+{
+	const char *e = getenv("PDISP_PROBE_SECS");
+	return (e && atoi(e) > 0 ? (uint64_t)atoi(e) : 600) * 1000000ull;
+}
+
+/* Applies x->rate_limit_mhz: chooses the mode under it and reconfigures. 0 when it is done, or when no mode could be
+ * chosen (nothing changed); 1 or 2 as reconfigure() returns them. */
+static int retarget_rate(struct pdispd *x, struct net_ctl *ctl)
+{
+	struct edid_params nep;
+	struct edid_timing nt;
+	uint8_t nedid[EDID_SIZE];
+	const char *nwhy = "";
+	if (choose_mode(x, &x->hello, &nep, &nt, nedid, &nwhy) != 0)
+		return 0;
+	return reconfigure(x, ctl, &x->hello, &nep, &nt, nedid);
+}
+
 enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 {
 	struct net_ctl *ctl = &c->ctl;
@@ -392,6 +450,8 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 		    x->usb_conn ? "USB" : "the network");
 	x->stepped = false;
 	x->idr_unres = 0;
+	x->probe_due_us = 0;
+	x->probe_failed_mhz = 0;
 	ratestep_reset(&x->rs);
 	struct edid_params ep;
 	struct edid_timing timing;
@@ -759,15 +819,17 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 			const struct vsend_stats *st = vsend_stats(x->D.vs);
 			const unsigned fb_dec_x10 = st->fb_decode_max_x10; /* the feedback window is reset below */
 			const unsigned fb_queue_us = st->fb_queue_max_us;
-			LOG("frames %llu (skipped %llu, idr %llu), %.1f Mbit/s target, FEC %u%%, repairs %llu, nacks "
+			LOG("frames %llu (skipped %llu, idr %llu), %.1f Mbit/s target (sending %.1f), FEC %u%%, "
+			    "repairs %llu, nacks "
 			    "%llu, lost %llu, "
 			    "queue %.1f ms, unresolved %u, phone: queue %.1f ms decode %.1f ms recv >= %.1f Mbit/s",
 			    (unsigned long long)x->D.frames_encoded, (unsigned long long)x->D.frames_skipped,
 			    (unsigned long long)x->D.idr_frames, vsend_bitrate_kbps(x->D.vs) / 1000.0,
-			    vsend_fec_percent(x->D.vs), (unsigned long long)st->repair_packets,
-			    (unsigned long long)st->nacks, (unsigned long long)st->frames_lost,
-			    vsend_queue_delay_us(x->D.vs) / 1000.0, vsend_unresolved(x->D.vs),
-			    st->fb_queue_max_us / 1000.0, st->fb_decode_max_x10 / 10.0, st->fb_recv_kbps_min / 1000.0);
+			    vsend_sent_kbps(x->D.vs) / 1000.0, vsend_fec_percent(x->D.vs),
+			    (unsigned long long)st->repair_packets, (unsigned long long)st->nacks,
+			    (unsigned long long)st->frames_lost, vsend_queue_delay_us(x->D.vs) / 1000.0,
+			    vsend_unresolved(x->D.vs), st->fb_queue_max_us / 1000.0, st->fb_decode_max_x10 / 10.0,
+			    st->fb_recv_kbps_min / 1000.0);
 			if (st->fb_has_present) {
 				const double secs = x->prev_present_us ? (now - x->prev_present_us) / 1e6 : 0;
 				const uint32_t shown = st->fb_presented - x->prev_presented,
@@ -779,12 +841,17 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 				x->prev_dropped = st->fb_dropped;
 				x->prev_present_us = now;
 			}
+			LOG("keyframes after the first: %llu unresolved frames, %llu asked for by the phone, %llu no "
+			    "reference left, %llu other",
+			    (unsigned long long)x->D.idr_why[0], (unsigned long long)x->D.idr_why[1],
+			    (unsigned long long)x->D.idr_why[2], (unsigned long long)x->D.idr_why[3]);
 			if (x->D.iv_n)
 				LOG("pipeline per frame (%u frames): upload %.2f ms, convert %.2f ms, encode %.2f ms, "
-				    "slowest %.2f ms",
+				    "slowest %.2f ms, largest picture %zu KB",
 				    x->D.iv_n, x->D.iv_up / x->D.iv_n, x->D.iv_conv / x->D.iv_n,
-				    x->D.iv_enc / x->D.iv_n, x->D.iv_max);
+				    x->D.iv_enc / x->D.iv_n, x->D.iv_max, x->D.iv_max_size / 1024);
 			x->D.iv_up = x->D.iv_conv = x->D.iv_enc = x->D.iv_max = 0;
+			x->D.iv_max_size = 0;
 			x->D.iv_n = 0;
 			vsend_reset_report(x->D.vs);
 
@@ -809,10 +876,6 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 			if (act == RATESTEP_DOWN) {
 				unsigned lower = ratestep_next_lower(x->hello.refresh_mhz, x->hello.n_refresh,
 								     x->D.refresh_mhz, 30000);
-				struct edid_params nep;
-				struct edid_timing nt;
-				uint8_t nedid[EDID_SIZE];
-				const char *nwhy = "";
 				if (!lower)
 					LOG("the stream is not healthy at %u Hz and the device offers nothing lower",
 					    x->D.refresh_mhz / 1000);
@@ -824,18 +887,39 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 					    rs.heavy_repair ? "heavy" : "light", lower / 1000);
 					x->rate_limit_mhz = lower;
 					x->stepped = true;
-					if (choose_mode(x, &x->hello, &nep, &nt, nedid, &nwhy) == 0) {
-						int rr = reconfigure(x, ctl, &x->hello, &nep, &nt, nedid);
-						if (rr) {
-							end = rr == 2 ? END_FATAL : END_LINK;
-							break;
-						}
-						evfd = vdisplay_event_fd(x->D.vd);
+					x->probe_failed_mhz = x->D.refresh_mhz; /* not this one again, this session */
+					x->probe_due_us = 0;
+					int rr = retarget_rate(x, ctl);
+					if (rr) {
+						end = rr == 2 ? END_FATAL : END_LINK;
+						break;
 					}
+					evfd = vdisplay_event_fd(x->D.vd);
 				}
-			} else if (act == RATESTEP_STABLE && x->stepped && x->have_dev_pub) {
-				LOG("%u Hz is stable for this device: remembering it", x->D.refresh_mhz / 1000);
-				rates_save(x, x->dev_pub, x->usb_conn, x->D.refresh_mhz / 1000, x->C.max_hz_mhz / 1000);
+			} else if (act == RATESTEP_STABLE) {
+				if (x->stepped && x->have_dev_pub) {
+					LOG("%u Hz is stable for this device: remembering it", x->D.refresh_mhz / 1000);
+					rates_save(x, x->dev_pub, x->usb_conn, x->D.refresh_mhz / 1000,
+						   x->C.max_hz_mhz / 1000);
+				}
+				x->probe_due_us = next_probe_rate(x)
+							  ? now + probe_delay_us()
+							  : 0; /* a higher rate to try later, if there is one */
+			}
+			if (x->probe_due_us && now >= x->probe_due_us && !x->D.awaiting_ack && x->rs.stable_reported) {
+				unsigned higher = next_probe_rate(x);
+				x->probe_due_us = 0;
+				if (higher) {
+					LOG("stable at %u Hz: trying %u Hz", x->D.refresh_mhz / 1000, higher / 1000);
+					x->rate_limit_mhz = higher;
+					x->stepped = true; /* so that the rate is remembered once it proves stable */
+					int rr = retarget_rate(x, ctl);
+					if (rr) {
+						end = rr == 2 ? END_FATAL : END_LINK;
+						break;
+					}
+					evfd = vdisplay_event_fd(x->D.vd);
+				}
 			}
 		}
 	}

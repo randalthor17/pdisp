@@ -18,7 +18,7 @@ static void rates_key(const uint8_t pub[PC_DH_LEN], bool usb, char out[RATES_KEY
 }
 
 /* The rate known to be sustainable for this device, if it was learned under a cap at least as high as today's (a higher
- * cap is a new question). */
+ * cap is a new question; a cap of 0 is auto, higher than any number). */
 unsigned rates_load(struct pdispd *x, const uint8_t pub[PC_DH_LEN], bool usb)
 {
 	if (!x->rates_path[0])
@@ -32,7 +32,7 @@ unsigned rates_load(struct pdispd *x, const uint8_t pub[PC_DH_LEN], bool usb)
 	while (fgets(line, sizeof line, f)) {
 		char k[40];
 		if (sscanf(line, "%39s %u %u", k, &hz, &cap) == 3 && !strcmp(k, key)) {
-			found = (x->C.max_hz_mhz / 1000 <= cap && hz >= 24) ? hz : 0;
+			found = (ratestep_cap_covers(cap, x->C.max_hz_mhz / 1000) && hz >= 24) ? hz : 0;
 			break;
 		}
 	}

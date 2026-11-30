@@ -22,7 +22,7 @@ static void pdispd_init(struct pdispd *x)
 {
 	memset(x, 0, sizeof *x);
 	x->C = (struct config){.port = 47110,
-			       .max_hz_mhz = 60000,
+			       .max_hz_mhz = 0, /* 0: auto, no cap: the best rate the device offers */
 			       .bitrate = 12000,
 			       .max_bitrate = 40000,
 			       .name = "pdisp",
@@ -46,7 +46,10 @@ static void usage(const char *argv0)
 		"  -t TEXT     serial text, up to 13 characters (default PDISP0001)\n"
 		"  -N SERIAL   binary EDID serial (default 1)\n"
 		"  -m WxH@HZ   use this mode instead of the phone's native size\n"
-		"  -R MAXHZ    highest refresh rate to pick from the phone's list (default 60)\n"
+		"  -R MAXHZ    highest refresh rate to pick from the phone's list; 0 or auto (the default): no cap, "
+		"the best rate the device offers, stepping\n"
+		"              down by itself if it cannot keep up and probing upwards again after a long stable "
+		"stretch\n"
 		"  -b KBPS     initial bitrate (default 12000; the controller raises it while the link allows)\n"
 		"  -B KBPS     highest bitrate (default 40000)\n"
 		"  -r NODE     VAAPI render node (default: first that can encode the codec)\n"

@@ -28,7 +28,7 @@ Every command may carry a `"req"` string, which comes back in the reply. A reply
 | `{"cmd":"disconnect"}` | end the session and remove the virtual monitor now (also while it waits for a lost device) |
 | `{"cmd":"devices"}` | reply with `devices`: `[{"fingerprint":"xxxx-xxxx-xxxx-xxxx-xxxx","name":"..."}]` |
 | `{"cmd":"remove_device","fingerprint":"..."}` | revoke by prefix (at least 4 characters); reply `removed` |
-| `{"cmd":"set_config","key":"refresh_cap_hz","value":"90"}` | validated, applied from the next session, and saved in `pdispd.conf` next to the keys; keys as in `config` above. Every value is text; all are whole numbers except `codecs` (`hevc`, `h264` or `hevc,h264`) |
+| `{"cmd":"set_config","key":"refresh_cap_hz","value":"90"}` | validated, applied from the next session, and saved in `pdispd.conf` next to the keys; keys as in `config` above. Every value is text; all are whole numbers (`refresh_cap_hz` 0 means auto, no cap) except `codecs` (`hevc`, `h264` or `hevc,h264`) |
 
 The settings file `pdispd.conf` (`key=value` lines in the config directory) is read at start; an option given on the command line (`-R`, `-b`, `-B`, `-g`, `-F`, `-c`) wins.
 

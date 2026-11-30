@@ -194,7 +194,10 @@ class MainActivity : ComponentActivity() {
         Thread {
             val tex = android.graphics.SurfaceTexture(false)
             val surface = android.view.Surface(tex)
-            val line = PdispNative.nativeBenchDecode(file.path, codec, w, h, rate, secs, surface)
+            val line = if (i.hasExtra("busy_fps")) // paced: `--ei idle_fps 5 --ei busy_fps 90 --ei idle_ms 3000 --ei busy_ms 3000 --ei rounds 5`
+                PdispNative.nativeBenchPaced(file.path, codec, w, h, rate, i.getIntExtra("idle_fps", 5), i.getIntExtra("busy_fps", 90),
+                    i.getIntExtra("idle_ms", 3000), i.getIntExtra("busy_ms", 3000), i.getIntExtra("rounds", 5), surface)
+            else PdispNative.nativeBenchDecode(file.path, codec, w, h, rate, secs, surface)
             surface.release(); tex.release()
             Log.i("pdisp", "bench result: $line")
             java.io.File(dir, "bench-result.txt").writeText(line + "\n")
