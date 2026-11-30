@@ -1,0 +1,252 @@
+/* The daemon's internal interface: its state (struct pdispd) and the functions its modules share. Not a public API;
+ * pdispd.c holds main, the others the parts named in their first comment (docs/lifecycle.md). */
+#ifndef PDISPD_H
+#define PDISPD_H
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <stdatomic.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <sys/wait.h>
+#include <time.h>
+
+#include "codecs.h"
+#include "control.h"
+#include "mdns.h"
+#include "ratestep.h"
+#include "edid.h"
+#include "encoder.h"
+#include "handshake.h"
+#include "identity.h"
+#include "inputseq.h"
+#include "net.h"
+#include "proto.h"
+#include "touch.h"
+#include "usblink.h"
+#include "usbmux.h"
+#include "vdisplay.h"
+#include "video.h"
+#include "vsend.h"
+
+extern volatile sig_atomic_t pdispd_stop; /* set by SIGINT and SIGTERM */
+extern uint64_t pdispd_t_start;		  /* the log's time origin */
+
+#define LOG(...)                                                                                                       \
+	do {                                                                                                           \
+		fprintf(stderr, "[%8.3f] ", (net_now_us() - pdispd_t_start) / 1e6);                                    \
+		fprintf(stderr, __VA_ARGS__);                                                                          \
+		fputc('\n', stderr);                                                                                   \
+	} while (0)
+
+/* ---- configuration from the command line */
+
+struct config {
+	unsigned port, max_hz_mhz, bitrate, max_bitrate, force_w, force_h, force_mhz;
+	const char *name, *serial_text, *render_node;
+	uint32_t serial;
+	int card;
+	const char *config_dir;	  /* identity and authorized_keys live here (default ~/.config/pdisp) */
+	int pair_mode;		  /* what to do with a device that is not in authorized_keys */
+	const char *pair_cmd;	  /* -A: command that asks the user (no terminal under systemd); see ask_command */
+	const char *control_path; /* -C: the control socket (default $XDG_RUNTIME_DIR/pdisp/control.sock; "none" turns
+				     it off) */
+	bool insecure;		  /* development only: no handshake, no encryption (the M4 behaviour) */
+	bool no_touch;		  /* do not create a touchscreen for the phone */
+	bool no_mdns;		  /* do not announce this PC on the local network */
+	const char *touch_hook;	  /* a command run when the touchscreen exists, to bind it to the virtual output
+				     (docs/touch.md) */
+	unsigned grace_secs; /* after a lost link, keep the virtual output this long for the phone to come back (0 =
+				tear it down at once) */
+	bool once;	     /* serve one session and exit instead of waiting for the next device */
+	bool usb;	  /* look for a USB cable (accessory mode); without -W this replaces listening on the network */
+	bool also_net;	  /* -W: with -u, listen on the network as well */
+	unsigned usb_vid; /* only consider this USB vendor (0 = any) */
+	unsigned codecs;  /* the video codecs a session may use (codecs.h): a set of PROTO_CODEC_*; HEVC is preferred
+			     when the phone has it too */
+	unsigned refine_frames, refine_min_qp, refine_start_qp, refine_rate_percent, refine_gap_ms,
+		refine_settle_ms; /* static refinement (see x->D.refine_left); 0 frames = off */
+};
+
+/* which settings the command line gave (they win over the settings file a client may change) */
+enum { CONF_R = 1, CONF_B = 2, CONF_BMAX = 4, CONF_G = 8, CONF_F = 16, CONF_CODECS = 32 };
+
+/* ---- the live session */
+
+struct daemon {
+	struct vdisplay *vd;
+	struct encoder *enc;
+	struct vsend *vs;
+	unsigned width, height, refresh_mhz;
+	uint32_t session_id;
+	uint8_t epoch;
+	bool streaming;
+	bool awaiting_ack; /* RECONFIGURE sent, the phone has not confirmed yet */
+	uint64_t ack_deadline_us;
+	bool new_epoch_pending; /* the next frame is the first of a new epoch */
+	bool force_idr;
+	uint64_t refresh_due_us; /* re-encode the current screen at this time if nothing new arrived (0 = none) */
+	uint64_t refine_due_us;	 /* when the next refinement of a static screen is due (0 = none) */
+	uint64_t dump_due_us; /* debug (PDISP_DUMP_FRAME): when to write the captured screen to a file, a second after
+				 it last changed */
+	const char *dump_path;
+	unsigned refine_left; /* refinement pictures still to send after the last change of the screen */
+	uint64_t frames_encoded, frames_skipped, idr_frames, submit_failures, send_errors, sent_packets, reconfigs,
+		pongs;
+	double encode_ms_sum, encode_ms_max;
+	double iv_up, iv_conv, iv_enc,
+		iv_max; /* this report interval: summed upload, convert and encode ms, slowest frame */
+	unsigned iv_n;
+	uint64_t t_service_us, t_poll_us, auth_drops;
+	int card_index; /* the evdi card in use, for finding the connector name */
+	int codec;	/* PROTO_CODEC_* the encoder produces; 0 while there is no encoder. Chosen once per session: a
+			   reconfiguration keeps it */
+	unsigned codec_set; /* what this session may use: the PC's setting and what the phone can decode */
+};
+
+/* Everything the daemon keeps between calls. One of these lives in main(); every function that needs it takes it as its
+ * first argument, and the callbacks the other modules call get it as their `user` pointer. Only the stop flag (set by
+ * the signal handler) and the log's time origin are file-level. */
+struct pdispd {
+	struct config C;  /* the command line and the settings file */
+	unsigned cli_set; /* which settings the command line gave (CONF_*) */
+	struct daemon D;  /* the live session */
+
+	/* Finding a refresh rate the device can sustain (ratestep.h): the cap is the user's; this is the session's own
+	 * limit below it. */
+	unsigned rate_limit_mhz; /* 0 = none; else the highest rate this device was found able to sustain */
+	unsigned idr_unres;	 /* keyframes forced by unresolved frames so far */
+	struct ratestep rs;
+	uint64_t prev_frames, prev_lost, prev_pkts, prev_rep; /* the counters at the last rate-governor tick */
+	unsigned prev_idr;
+	struct proto_hello hello;   /* the device's HELLO, to pick another mode from */
+	uint8_t dev_pub[PC_DH_LEN]; /* its key (secure sessions only) */
+	bool have_dev_pub, stepped; /* stepped: this session lowered the rate */
+	char rates_path[1100];	    /* "learned_rates" beside the settings file */
+
+	volatile int
+		brightness;  /* the phone brightness the host last set over DDC/CI (0..100), -1 while it never did */
+	int brightness_sent; /* ... and the one the connected phone was last told */
+
+	struct touchdev *touchdev; /* the phone's touchscreen on this PC, while a session is running */
+	struct pendev *pendev;	   /* its stylus, if it has one */
+	struct input_rx inrx;
+	unsigned long touch_events_applied;
+	struct {
+		unsigned w, h, dpi, slots, caps;
+	} touch_sig;	       /* what the current devices were made for */
+	struct sec_udp secudp; /* datagram keys of the current session (valid when !C.insecure) */
+
+	int lfd;       /* the listening socket (-1 when only a USB cable is served) */
+	bool usb_conn; /* the connection being served arrived over the USB cable (C.usb only says that cables are looked
+			  for) */
+
+	struct identity id;
+	struct mdns *mdns;
+	char ks_path[1100];
+	char conf_path[1100]; /* the settings file a client can change; read at start */
+
+	struct ctl_state cs;	   /* the state a GUI shows, kept up to date by the streaming loop */
+	atomic_int disconnect_req; /* a client asked to end the session (set by the control thread, taken by the session
+				      loop) */
+	bool grace_active;	   /* the monitor is being kept for a lost device */
+	uint64_t session_start_us, pub_frames, pub_us;
+	int exit_code;
+};
+
+enum { PAIR_ASK, PAIR_ACCEPT, PAIR_DENY };
+
+/* ================= sessions and the virtual output's life =================
+ *
+ * The virtual monitor belongs to the daemon, not to one connection. A phone that disconnects on purpose or locks its
+ * screen takes the monitor away at once; a phone that is merely lost (cable pulled, Wi-Fi gone, asleep) leaves it in
+ * place for a grace period, so the windows on it stay put and the same phone can pick up where it left off. If nobody
+ * comes back the monitor is removed and the compositor moves its windows to the other outputs. A phone coming back to a
+ * monitor of the right size reuses it without any change visible to the compositor; one that needs another size gets
+ * the monitor reconfigured in place.
+ */
+
+enum end_reason {
+	END_STOP,     /* the daemon is shutting down */
+	END_USER,     /* the phone disconnected on purpose */
+	END_LOCK,     /* the phone's screen locked */
+	END_LINK,     /* the link failed: the phone may come back */
+	END_REJECTED, /* nobody was served (refused, failed setup): the monitor, if there is one, is as it was */
+	END_FATAL,    /* the daemon cannot go on */
+};
+
+struct conn {
+	int cfd, ufd; /* the control stream and the datagram socket (over USB, the multiplexer's ends) */
+	struct usblink *link;
+	struct usbmux *mux;
+	struct net_ctl ctl;
+	struct hs_peer dev; /* the authenticated device */
+	struct sockaddr_in peer;
+};
+
+/* ---- pdispd_settings.c: the settings file and the "set" command */
+void conf_load(struct pdispd *x);
+int conf_save(struct pdispd *x);
+int op_set_config(void *user, const char *key, const char *value, char *err, size_t errcap);
+
+/* ---- pdispd_rates.c: the refresh rates learned per device and transport */
+unsigned rates_load(struct pdispd *x, const uint8_t pub[PC_DH_LEN], bool usb);
+void rates_save(struct pdispd *x, const uint8_t pub[PC_DH_LEN], bool usb, unsigned hz, unsigned cap);
+void rates_clear(struct pdispd *x);
+
+/* ---- pdispd_mode.c: choosing the display mode and bringing the virtual output, the encoder and the sender up */
+int choose_mode(struct pdispd *x, const struct proto_hello *h, struct edid_params *ep, struct edid_timing *t,
+		uint8_t edid[EDID_SIZE], const char **why);
+int bring_up(struct pdispd *x, const struct edid_params *ep, const struct edid_timing *t,
+	     const uint8_t edid[EDID_SIZE]);
+void make_params(struct pdispd *x, struct proto_stream_params *p);
+int make_sender(struct pdispd *x);
+void connector_name(struct pdispd *x, char *out, size_t cap);
+void teardown_output(struct pdispd *x);
+
+/* ---- pdispd_pairing.c: asking whether a new device may connect */
+int authorize(struct pdispd *x, struct net_ctl *ctl, const struct hs_peer *peer, const char *ks_path);
+
+/* ---- pdispd_input.c: the phone's touchscreen and pen on this PC */
+void touch_stop(struct pdispd *x);
+void touch_start(struct pdispd *x, const struct proto_hello *h, unsigned w, unsigned hgt, const struct edid_params *ep);
+void handle_input(struct pdispd *x, const uint8_t *payload, size_t len, int ufd, const struct sockaddr_in *peer);
+
+/* ---- pdispd_control.c: what the control socket shows and does */
+void ctl_publish(struct pdispd *x);
+void ctl_set_usb_state(struct pdispd *x, const char *s);
+void ctl_session_numbers(struct pdispd *x, uint64_t now);
+void ctl_session_begin(struct pdispd *x, const char *device);
+void ctl_session_end(struct pdispd *x);
+void op_disconnect(void *user);
+int op_devices(void *user, struct jw *w);
+int op_remove_device(void *user, const char *prefix);
+
+/* ---- pdispd_session.c: the session loop: one connected device, from the handshake to the end */
+void cb_invalidate(uint32_t lost, void *user);
+void cb_need_idr(void *user);
+void on_brightness(unsigned percent, void *user);
+void on_frame(const struct vdisplay_frame *f, void *user);
+int reject(struct net_ctl *c, uint16_t reason, const char *text);
+void refuse_busy(struct pdispd *x);
+ssize_t udp_send(struct pdispd *x, int fd, const void *buf, size_t n, const struct sockaddr_in *peer);
+void conn_init(struct conn *c);
+void conn_close(struct conn *c);
+void service_display(struct pdispd *x);
+int acquire_peer(struct pdispd *x, struct conn *c, uint64_t deadline_us);
+int reconfigure(struct pdispd *x, struct net_ctl *ctl, const struct proto_hello *nh, const struct edid_params *nep,
+		const struct edid_timing *nt, const uint8_t nedid[EDID_SIZE]);
+enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs);
+int run_session(struct pdispd *x, double run_secs);
+
+#endif
