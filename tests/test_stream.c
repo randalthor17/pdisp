@@ -702,6 +702,43 @@ static void test_phone_slow(void)
 	       slow);
 }
 
+/* the phone's presented and dropped counters reach the sender's stats; an older phone without them leaves them unset,
+ * and a reordered older report does not set them back */
+static void feed_presented(struct vsend *vs, uint32_t seq, bool has, uint32_t presented, uint32_t dropped, uint64_t now)
+{
+	struct proto_feedback fb;
+	memset(&fb, 0, sizeof fb);
+	fb.has_present = has;
+	fb.presented = presented;
+	fb.dropped = dropped;
+	uint8_t pkt[256];
+	struct proto_pkt_hdr h = {.session_id = 0x1234abcd, .type = PROTO_PKT_FEEDBACK, .seq = seq};
+	int a = proto_pkt_hdr_write(&h, pkt, sizeof pkt);
+	int b = proto_feedback_encode(&fb, pkt + a, sizeof pkt - (size_t)a);
+	CHECK(a > 0 && b > 0);
+	/* an old phone's packet is the same without the 8 counter bytes */
+	CHECK(vsend_on_packet(vs, pkt, (size_t)(a + b - (has ? 0 : 8)), now) == 0);
+}
+
+static void test_presented_counters(void)
+{
+	printf("  the phone's presented and dropped counters reach the sender: ");
+	struct vsend_config vc = {
+		.session_id = 0x1234abcd, .bitrate_kbps = 20000, .max_bitrate_kbps = 40000, .min_bitrate_kbps = 1500};
+	struct vsend_callbacks vcb = {0};
+	struct vsend *vs = vsend_create(&vc, &vcb);
+	feed_presented(vs, 0, false, 0, 0, 1000000);
+	CHECK(!vsend_stats(vs)->fb_has_present); /* an older phone */
+	feed_presented(vs, 1, true, 900, 12, 1100000);
+	CHECK(vsend_stats(vs)->fb_has_present && vsend_stats(vs)->fb_presented == 900 &&
+	      vsend_stats(vs)->fb_dropped == 12);
+	feed_presented(vs, 2, true, 1800, 30, 1200000);
+	feed_presented(vs, 3, true, 1700, 25, 1300000); /* a reordered, older report */
+	CHECK(vsend_stats(vs)->fb_presented == 1800 && vsend_stats(vs)->fb_dropped == 30);
+	vsend_destroy(vs);
+	printf("ok\n");
+}
+
 int main(void)
 {
 	puts("sender and receiver over a simulated link:");
@@ -715,6 +752,7 @@ int main(void)
 	test_decoder_error();
 	test_ack_accounting();
 	test_phone_slow();
+	test_presented_counters();
 	if (failures) {
 		fprintf(stderr, "%d check(s) failed\n", failures);
 		return 1;

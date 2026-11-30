@@ -459,6 +459,12 @@ int vsend_on_packet(struct vsend *vs, const uint8_t *pkt, size_t len, uint64_t n
 		vs->st.fb_queue_max_us = (uint32_t)fb.queue_delay_us;
 	if (fb.decode_ms_x10 > vs->st.fb_decode_max_x10)
 		vs->st.fb_decode_max_x10 = fb.decode_ms_x10;
+	if (fb.has_present && (int32_t)(fb.presented - vs->st.fb_presented) >=
+				      0) { /* counters only grow; an old reordered packet must not set them back */
+		vs->st.fb_has_present = true;
+		vs->st.fb_presented = fb.presented;
+		vs->st.fb_dropped = fb.dropped;
+	}
 	if (fb.recv_kbps && (!vs->st.fb_recv_kbps_min || fb.recv_kbps < vs->st.fb_recv_kbps_min))
 		vs->st.fb_recv_kbps_min = fb.recv_kbps;
 	if (!vs->fb_newest_set || (int32_t)(fb.newest_frame_id - vs->fb_newest) > 0) {

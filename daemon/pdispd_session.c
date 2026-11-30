@@ -765,6 +765,17 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 			    (unsigned long long)st->nacks, (unsigned long long)st->frames_lost,
 			    vsend_queue_delay_us(x->D.vs) / 1000.0, vsend_unresolved(x->D.vs),
 			    st->fb_queue_max_us / 1000.0, st->fb_decode_max_x10 / 10.0, st->fb_recv_kbps_min / 1000.0);
+			if (st->fb_has_present) {
+				const double secs = x->prev_present_us ? (now - x->prev_present_us) / 1e6 : 0;
+				const uint32_t shown = st->fb_presented - x->prev_presented,
+					       skipped = st->fb_dropped - x->prev_dropped;
+				if (secs > 0 && (int32_t)shown >= 0 && (int32_t)skipped >= 0)
+					LOG("phone shows %.1f pictures/s, skipped %.1f/s to catch up", shown / secs,
+					    skipped / secs);
+				x->prev_presented = st->fb_presented;
+				x->prev_dropped = st->fb_dropped;
+				x->prev_present_us = now;
+			}
 			if (x->D.iv_n)
 				LOG("pipeline per frame (%u frames): upload %.2f ms, convert %.2f ms, encode %.2f ms, "
 				    "slowest %.2f ms",

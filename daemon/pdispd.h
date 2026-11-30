@@ -129,6 +129,8 @@ struct pdispd {
 	struct ratestep rs;
 	uint64_t prev_frames, prev_lost, prev_pkts, prev_rep; /* the counters at the last rate-governor tick */
 	unsigned prev_idr;
+	uint32_t prev_presented, prev_dropped; /* the phone's counters and the time of the last report line */
+	uint64_t prev_present_us;
 	struct proto_hello hello;   /* the device's HELLO, to pick another mode from */
 	uint8_t dev_pub[PC_DH_LEN]; /* its key (secure sessions only) */
 	bool have_dev_pub, stepped; /* stepped: this session lowered the rate */

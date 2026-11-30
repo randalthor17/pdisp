@@ -47,9 +47,10 @@ struct vrecv {
 	struct entry ring[RING];
 	uint32_t base, newest; /* frames up to `base` are resolved; `newest` is the highest id known to exist */
 	bool started;
-	bool awaiting_idr;	/* nothing can be decoded until an IDR arrives */
-	bool decoder_error;	/* report need_idr until one is decoded */
-	uint16_t decode_ms_x10; /* the phone's decode latency, sent in the feedback */
+	bool awaiting_idr;	     /* nothing can be decoded until an IDR arrives */
+	bool decoder_error;	     /* report need_idr until one is decoded */
+	uint16_t decode_ms_x10;	     /* the phone's decode latency, sent in the feedback */
+	uint32_t presented, dropped; /* pictures shown and skipped so far, sent in the feedback */
 	unsigned pending;
 	uint64_t seq_out;
 
@@ -437,6 +438,12 @@ void vrecv_set_decode_x10(struct vrecv *vr, unsigned ms_x10)
 	vr->decode_ms_x10 = ms_x10 > 65535 ? 65535 : (uint16_t)ms_x10;
 }
 
+void vrecv_set_presented(struct vrecv *vr, uint32_t presented, uint32_t dropped)
+{
+	vr->presented = presented;
+	vr->dropped = dropped;
+}
+
 int vrecv_feedback_packet(struct vrecv *vr, uint64_t now_us, uint8_t *out, size_t cap)
 {
 	if (!vr->started)
@@ -444,6 +451,8 @@ int vrecv_feedback_packet(struct vrecv *vr, uint64_t now_us, uint8_t *out, size_
 	struct proto_feedback fb;
 	memset(&fb, 0, sizeof fb);
 	fb.decode_ms_x10 = vr->decode_ms_x10;
+	fb.presented = vr->presented;
+	fb.dropped = vr->dropped;
 	fb.flags = vr->decoder_error ? PROTO_FB_NEED_IDR : 0;
 	fb.newest_frame_id = vr->newest;
 	fb.held_base = vr->base;

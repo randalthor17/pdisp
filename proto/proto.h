@@ -205,6 +205,11 @@ struct proto_feedback {
 	uint32_t recv_kbps;
 	uint32_t jitter_us;
 	uint16_t decode_ms_x10;
+	/* Counted since the session began, so a lost packet loses nothing. Optional on the wire: an older phone stops
+	 * after decode_ms_x10 and both read as 0 with `has_present` false. */
+	bool has_present;
+	uint32_t presented; /* pictures the phone put on the screen */
+	uint32_t dropped;   /* decoded pictures it skipped to catch up with the display */
 };
 
 enum {

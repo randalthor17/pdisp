@@ -253,6 +253,12 @@ oldest frames are given up.
     u32 recv_kbps              received rate over the report interval
     u32 jitter_us
     u16 decode_ms_x10          recent average decode time
+    u32 presented              (optional) pictures the phone has put on the screen since the session began
+    u32 dropped                (optional) decoded pictures it skipped to catch up with the display
+
+The last two fields are optional: a phone from before them ends the message after `decode_ms_x10`, and the PC reads that as "not
+reported" (every other truncation is an error). They are cumulative, so a lost report loses nothing; the PC logs their rates every 2 s
+(`phone shows N pictures/s, skipped M/s`) and ignores a report older than the newest it has seen.
 
 A frame is *resolved* when it was decoded or the phone gave up on it (it did not complete within about 100 ms, or its reference
 was given up). The PC learns the fate of every frame from the 64-frame window ending at `held_base`; frames above

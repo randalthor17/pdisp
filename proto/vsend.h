@@ -45,6 +45,10 @@ struct vsend_stats {
 	/* what the phone reported since the stats were last read (see vsend_take_report): its worst queue delay and
 	 * decode time, and the lowest receive rate seen, for diagnosing why the bitrate fell */
 	uint32_t fb_queue_max_us, fb_decode_max_x10, fb_recv_kbps_min;
+	/* the phone's own counters since the session began (cumulative, newest report); has_present is false for a
+	 * phone that does not send them */
+	bool fb_has_present;
+	uint32_t fb_presented, fb_dropped;
 };
 
 struct vsend;

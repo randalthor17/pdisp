@@ -225,10 +225,20 @@ static void test_roundtrips(void)
 	f.recv_kbps = 18000;
 	f.jitter_us = 800;
 	f.decode_ms_x10 = 31;
+	f.has_present = true;
+	f.presented = 123456;
+	f.dropped = 78;
 	f.nacks[0] = (struct proto_nack){881, 0, 3};
 	f.nacks[1] = (struct proto_nack){883, 1, 1};
 	n = proto_feedback_encode(&f, b, sizeof b);
 	CHECK(n > 0 && proto_feedback_decode(b, (size_t)n, &f2) == 0 && memcmp(&f, &f2, sizeof f) == 0);
+
+	/* a packet from a phone that does not send the counters ends after decode_ms_x10: it decodes, with the counters
+	 * absent */
+	CHECK(proto_feedback_decode(b, (size_t)n - 8, &f2) == 0 && !f2.has_present && f2.presented == 0 &&
+	      f2.decode_ms_x10 == 31);
+	/* and half a counter is a malformed packet, not a silent zero */
+	CHECK(proto_feedback_decode(b, (size_t)n - 3, &f2) != 0);
 
 	struct proto_input in, in2;
 	memset(&in, 0, sizeof in);
@@ -300,7 +310,17 @@ static void test_truncation(void)
 
 	struct proto_feedback f = {.nack_count = 4}, fd;
 	n = proto_feedback_encode(&f, b, sizeof b);
-	PREFIXES("feedback", b, n, (memcpy(tight, b, (size_t)cut_), proto_feedback_decode(tight, (size_t)cut_, &fd)));
+	/* the two counters at the end are optional (a phone from before them stops after decode_ms_x10): the message
+	 * cut there is valid, every other prefix is not */
+	PREFIXES("feedback", b, n - 8,
+		 (memcpy(tight, b, (size_t)cut_), proto_feedback_decode(tight, (size_t)cut_, &fd)));
+	for (int cut = n - 7; cut < n; cut++) {
+		memcpy(tight, b, (size_t)cut);
+		if (proto_feedback_decode(tight, (size_t)cut, &fd) == 0) {
+			fprintf(stderr, "feedback: prefix of %d bytes accepted\n", cut);
+			failures++;
+		}
+	}
 
 	struct proto_input in = {.count = 2}, ind;
 	n = proto_input_encode(&in, b, sizeof b);

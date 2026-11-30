@@ -817,6 +817,7 @@ static void *run(void *arg)
 				unsigned recent = atomic_exchange(&s->dec_recent_us, 0);
 				dec_report_us = recent > dec_report_us * 9 / 10 ? recent : dec_report_us * 9 / 10;
 				vrecv_set_decode_x10(vr, dec_report_us / 100);
+				vrecv_set_presented(vr, (uint32_t)s->rendered, (uint32_t)s->dropped_in_drain);
 			}
 			int fn = vrecv_feedback_packet(vr, now, pkt, sizeof pkt);
 			if (fn > 0)

@@ -72,6 +72,8 @@ void vrecv_decoder_error(struct vrecv *vr);
 /* The phone's decoder latency in 0.1 ms (input queued until the picture is out), reported to the PC in every feedback
  * packet. */
 void vrecv_set_decode_x10(struct vrecv *vr, unsigned ms_x10);
+void vrecv_set_presented(struct vrecv *vr, uint32_t presented,
+			 uint32_t dropped); /* what the phone has shown and skipped so far */
 
 const struct vrecv_stats *vrecv_stats(const struct vrecv *vr);
 

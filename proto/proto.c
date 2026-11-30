@@ -530,6 +530,8 @@ int proto_feedback_encode(const struct proto_feedback *m, uint8_t *out, size_t c
 	w32(&w, m->recv_kbps);
 	w32(&w, m->jitter_us);
 	w16(&w, m->decode_ms_x10);
+	w32(&w, m->presented);
+	w32(&w, m->dropped);
 	return wfinish(&w);
 }
 
@@ -554,6 +556,11 @@ int proto_feedback_decode(const uint8_t *buf, size_t len, struct proto_feedback 
 	m->recv_kbps = r32(&r);
 	m->jitter_us = r32(&r);
 	m->decode_ms_x10 = r16(&r);
+	if (!r.err && r.pos < r.len) { /* newer phones append their presentation counters */
+		m->presented = r32(&r);
+		m->dropped = r32(&r);
+		m->has_present = true;
+	}
 	return rfinish(&r);
 }
 
