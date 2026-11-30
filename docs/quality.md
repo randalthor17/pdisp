@@ -224,4 +224,23 @@ status 1100, insufficient resources), and the daemon's USB mode switches an atta
   (`releaseOutputBufferAtTime` and the panel's refresh mode), the network, or the PC. Step 2 and the later steps start there.
 - H.264 with operating rate 100 was slower than with none (211 against 316 pictures/s) in this one run; not repeated, and HEVC does not show it.
 - Caveats: one device, one run each, content that is easier than the worst case (a full-screen change at a high bitrate decodes slower), and
-  nothing here includes drawing the pictures. The Pixel 8a has not been measured (not connected).
+  nothing here includes drawing the pictures.
+
+### Pixel 8a (Android 17, same method, real content at about 30 to 40 KB a picture)
+
+| size | codec | operating rate | pictures/s | MP/s | queue to output ms (p50 / p99) |
+|---|---|---|---|---|---|
+| 2400x1080 (its panel) | HEVC | none | 466 | 1207 | 9.4 / 19.7 |
+| 2400x1080 | HEVC | 90 | 292 | 756 | 14.1 / 37.9 |
+| 2400x1080 | HEVC | 120 | 276 | 715 | 15.2 / 46.4 |
+| 2400x1080 | H.264 | none | 385 | 998 | 11.0 / 28.7 |
+| 2400x1080 | H.264 | 90 | 255 | 660 | 16.6 / 30.8 |
+| 2400x1080 | H.264 | 120 | 298 | 772 | 13.9 / 33.5 |
+| 2304x1440 | HEVC | none / 90 / 120 | 340 / 257 / 291 | 1127 / 853 / 966 | 12.6 / 34.1 (none) |
+| 2304x1440 | H.264 | none / 90 / 120 | 343 / 272 / 258 | 1138 / 904 / 855 | 12.7 / 21.6 (none) |
+
+- It accepts every operating rate up to 120 and delivers 2 to 4 times the 120 Hz need (a 120 Hz stream of 2400x1080 needs about 311 MP/s) in the worst row, so
+  the decoder does not limit 120 Hz on this phone either.
+- Asking for an operating rate made it slower in every row (about 260 to 300 pictures/s against 340 to 466 with none): the rate lets the decoder clock
+  itself down to what it was told it needs. Throughput stays well above the need, so it only matters for latency (p50 14 to 17 ms with a rate, 9 to 13 without).
+  Whether the lower clock costs latency in the live session is not measured here.
