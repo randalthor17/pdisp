@@ -44,7 +44,7 @@ xdg_shell_c = custom_target('xdg-shell-protocol-code',
 libva_dep = dependency('libva')
 libva_drm_dep = dependency('libva-drm')
 
-encoder_lib = static_library('pdisp-encoder', 'daemon/encoder.c', 'daemon/hevc_headers.c', 'daemon/h264_headers.c',
+encoder_lib = static_library('pdisp-encoder', 'daemon/encoder.c', 'daemon/encoder_hevc.c', 'daemon/encoder_h264.c', 'daemon/hevc_headers.c', 'daemon/h264_headers.c',
   include_directories: inc,
   dependencies: [libva_dep, libva_drm_dep])
 encoder_dep = declare_dependency(
