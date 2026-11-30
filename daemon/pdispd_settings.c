@@ -33,6 +33,9 @@ void conf_load(struct pdispd *x)
 			x->C.grace_secs = v;
 		else if (!strcmp(line, "refine_frames") && !(x->cli_set & CONF_F) && v <= 400)
 			x->C.refine_frames = v;
+		else if (!strcmp(line, "coded_scale_percent") && !(x->cli_set & CONF_SCALE) && v >= CODED_PERCENT_MIN &&
+			 v <= CODED_PERCENT_MAX)
+			x->C.coded_percent = v;
 	}
 	fclose(f);
 }
@@ -51,9 +54,9 @@ int conf_save(struct pdispd *x)
 	fprintf(f,
 		"# written by pdisp: settings changed through the control "
 		"socket\nrefresh_cap_hz=%u\nbitrate_kbps=%u\nmax_bitrate_kbps=%u\ngrace_secs=%u\nrefine_frames=%"
-		"u\ncodecs=%s\n",
+		"u\ncodecs=%s\ncoded_scale_percent=%u\n",
 		x->C.max_hz_mhz / 1000, x->C.bitrate, x->C.max_bitrate, x->C.grace_secs, x->C.refine_frames,
-		codecs_text);
+		codecs_text, x->C.coded_percent);
 	if (fclose(f) != 0 || rename(tmp, x->conf_path) != 0)
 		return -errno;
 	return 0;
@@ -102,6 +105,10 @@ int op_set_config(void *user, const char *key, const char *value, char *err, siz
 		if (v > 400)
 			goto range;
 		x->C.refine_frames = (unsigned)v;
+	} else if (!strcmp(key, "coded_scale_percent")) {
+		if (v < CODED_PERCENT_MIN || v > CODED_PERCENT_MAX)
+			goto range;
+		x->C.coded_percent = (unsigned)v;
 	} else {
 		snprintf(err, errcap, "unknown setting %s", key);
 		return -EINVAL;

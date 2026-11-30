@@ -17,9 +17,11 @@ struct ctl_state {
 	char usb_state[12]; /* "off", "waiting" (looking for a cable) or "accessory" (a device is in accessory mode) */
 	bool session;	    /* a device is connected */
 	char device[64];
-	char transport[8]; /* "usb" or "network" */
-	char codec[8];	   /* "hevc" or "h264": what the session streams */
-	unsigned width, height;
+	char transport[8];	/* "usb" or "network" */
+	char codec[8];		/* "hevc" or "h264": what the session streams */
+	unsigned width, height; /* the virtual output */
+	unsigned coded_width,
+		coded_height; /* the encoded picture (smaller when the coded scale setting is below 100) */
 	double refresh_hz, session_secs;
 	double fps, bitrate_mbps, queue_ms, phone_queue_ms, phone_decode_ms;
 	unsigned long long frames_lost, idr_frames, repair_packets;
@@ -27,7 +29,7 @@ struct ctl_state {
 	char connector[32];
 	bool grace; /* the monitor is kept for a device that was lost */
 	/* settings, as they are now (the ones a client may change: see set_config) */
-	unsigned refresh_cap_hz, bitrate_kbps, max_bitrate_kbps, grace_secs, refine_frames;
+	unsigned refresh_cap_hz, bitrate_kbps, max_bitrate_kbps, grace_secs, refine_frames, coded_scale_percent;
 	char codecs[16]; /* the codecs a session may use: "hevc,h264", "hevc" or "h264" */
 };
 

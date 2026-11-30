@@ -22,6 +22,7 @@
 #include <time.h>
 
 #include "codecs.h"
+#include "codedsize.h"
 #include "control.h"
 #include "mdns.h"
 #include "ratestep.h"
@@ -74,12 +75,14 @@ struct config {
 	unsigned usb_vid; /* only consider this USB vendor (0 = any) */
 	unsigned codecs;  /* the video codecs a session may use (codecs.h): a set of PROTO_CODEC_*; HEVC is preferred
 			     when the phone has it too */
+	unsigned coded_percent; /* the encoded picture as a percentage of the virtual output, each way (codedsize.h);
+				   100 = native */
 	unsigned refine_frames, refine_min_qp, refine_start_qp, refine_rate_percent, refine_gap_ms,
 		refine_settle_ms; /* static refinement (see x->D.refine_left); 0 frames = off */
 };
 
 /* which settings the command line gave (they win over the settings file a client may change) */
-enum { CONF_R = 1, CONF_B = 2, CONF_BMAX = 4, CONF_G = 8, CONF_F = 16, CONF_CODECS = 32 };
+enum { CONF_R = 1, CONF_B = 2, CONF_BMAX = 4, CONF_G = 8, CONF_F = 16, CONF_CODECS = 32, CONF_SCALE = 64 };
 
 /* ---- the live session */
 
@@ -111,7 +114,8 @@ struct daemon {
 	int card_index; /* the evdi card in use, for finding the connector name */
 	int codec;	/* PROTO_CODEC_* the encoder produces; 0 while there is no encoder. Chosen once per session: a
 			   reconfiguration keeps it */
-	unsigned codec_set; /* what this session may use: the PC's setting and what the phone can decode */
+	unsigned coded_w, coded_h; /* the size of the encoded picture */
+	unsigned codec_set;	   /* what this session may use: the PC's setting and what the phone can decode */
 };
 
 /* Everything the daemon keeps between calls. One of these lives in main(); every function that needs it takes it as its

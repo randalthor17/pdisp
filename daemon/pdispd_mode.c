@@ -74,6 +74,8 @@ int bring_up(struct pdispd *x, const struct edid_params *ep, const struct edid_t
 		encoder_close(x->D.enc);
 		x->D.enc = NULL;
 	}
+	unsigned coded_w, coded_h;
+	coded_size_for(x->D.width, x->D.height, x->C.coded_percent, &coded_w, &coded_h);
 	/* The codec is chosen once per session (the best one the phone and the PC both have that this GPU can encode);
 	 * a reconfiguration keeps it. */
 	err = -ENODEV;
@@ -83,6 +85,8 @@ int bring_up(struct pdispd *x, const struct edid_params *ep, const struct edid_t
 					    .render_node = x->C.render_node,
 					    .width = x->D.width,
 					    .height = x->D.height,
+					    .coded_width = coded_w,
+					    .coded_height = coded_h,
 					    .fps = (unsigned)(t->refresh_hz + 0.5),
 					    .bitrate_kbps = x->C.bitrate,
 					    .vbr = true,
@@ -97,6 +101,9 @@ int bring_up(struct pdispd *x, const struct edid_params *ep, const struct edid_t
 	}
 	if (err)
 		return err;
+	encoder_coded_size(x->D.enc, &x->D.coded_w, &x->D.coded_h);
+	if (x->D.coded_w != x->D.width || x->D.coded_h != x->D.height)
+		LOG("coded picture %ux%u (%u%% of the output)", x->D.coded_w, x->D.coded_h, x->C.coded_percent);
 	LOG("encoder: %s, %s", codec_name(x->D.codec), encoder_description(x->D.enc));
 	return 0;
 }
@@ -106,8 +113,8 @@ void make_params(struct pdispd *x, struct proto_stream_params *p)
 	memset(p, 0, sizeof *p);
 	p->epoch = x->D.epoch;
 	p->security = x->C.insecure ? PROTO_SECURITY_NONE : PROTO_SECURITY_CHACHA20POLY1305;
-	p->width = (uint16_t)x->D.width;
-	p->height = (uint16_t)x->D.height;
+	p->width = (uint16_t)x->D.coded_w; /* what is decoded: the phone stretches it over its screen */
+	p->height = (uint16_t)x->D.coded_h;
 	p->refresh_mhz = x->D.refresh_mhz;
 	p->codec = (uint8_t)x->D.codec;
 	p->color_range = 0;

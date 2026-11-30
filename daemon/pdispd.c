@@ -30,7 +30,8 @@ static void pdispd_init(struct pdispd *x)
 			       .serial = 1,
 			       .card = -1,
 			       .grace_secs = 30,
-			       .codecs = CODEC_SET_ALL};
+			       .codecs = CODEC_SET_ALL,
+			       .coded_percent = 100};
 	x->brightness = -1;
 	x->brightness_sent = -1;
 	x->lfd = -1;
@@ -74,6 +75,9 @@ static void usage(const char *argv0)
 		"PDISP_HEIGHT set: use it\n"
 		"              to bind the touchscreen to the virtual output (see docs/touch.md)\n"
 		"  -I          INSECURE: no handshake and no encryption; for development only\n"
+		"  -s PERCENT  encode the picture at this percentage of the virtual output, each way (25 to 100, "
+		"default 100): the encoder scales it\n"
+		"              down and the phone stretches it back, which saves encode time and bitrate\n"
 		"  -g SECS     when the link to the phone is lost (cable pulled, Wi-Fi gone, phone asleep), keep the "
 		"virtual monitor this long for\n"
 		"              it to come back, so windows stay where they are; then remove it (default 30, 0 = remove "
@@ -101,10 +105,19 @@ int main(int argc, char **argv)
 		x->C.refine_start_qp = (e = getenv("PDISP_REFINE_QP0")) ? (unsigned)atoi(e) : 22;
 		x->C.refine_rate_percent = (e = getenv("PDISP_REFINE_RATE_PCT")) ? (unsigned)atoi(e) : 50;
 	}
-	while ((opt = getopt(argc, argv, "p:n:t:N:m:R:b:B:r:c:d:S:g:uWV:K:P:A:H:F:C:TMIho")) != -1) {
+	while ((opt = getopt(argc, argv, "p:n:t:N:m:R:b:B:r:c:s:d:S:g:uWV:K:P:A:H:F:C:TMIho")) != -1) {
 		switch (opt) {
 		case 'p':
 			x->C.port = (unsigned)atoi(optarg);
+			break;
+		case 's':
+			x->C.coded_percent = (unsigned)atoi(optarg);
+			if (x->C.coded_percent < CODED_PERCENT_MIN || x->C.coded_percent > CODED_PERCENT_MAX) {
+				fprintf(stderr, "-s: %u is not between %d and %d\n", x->C.coded_percent,
+					CODED_PERCENT_MIN, CODED_PERCENT_MAX);
+				return 2;
+			}
+			x->cli_set |= CONF_SCALE;
 			break;
 		case 'F':
 			x->C.refine_frames = (unsigned)atoi(optarg);

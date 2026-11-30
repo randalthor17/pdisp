@@ -5,10 +5,10 @@
 
 static struct h264_params make_h264_params(const struct encoder *e)
 {
-	return (struct h264_params){.width = e->cfg.width,
-				    .height = e->cfg.height,
+	return (struct h264_params){.width = e->w,
+				    .height = e->h,
 				    .fps = e->cfg.fps,
-				    .level_idc = h264_level_idc(e->cfg.width, e->cfg.height, e->cfg.fps),
+				    .level_idc = h264_level_idc(e->w, e->h, e->cfg.fps),
 				    .max_num_ref_frames = NUM_RECON - 1,
 				    .init_qp = 26,
 				    .full_range = false,
@@ -50,10 +50,10 @@ static int encode_picture_h264(struct encoder *e, bool idr, int cur_slot, const 
 		seq.seq_fields.bits.direct_8x8_inference_flag = 1;
 		seq.seq_fields.bits.log2_max_frame_num_minus4 = H264_LOG2_MAX_FRAME_NUM - 4;
 		seq.seq_fields.bits.pic_order_cnt_type = 2;
-		if (e->cw != e->cfg.width || e->ch != e->cfg.height) {
+		if (e->cw != e->w || e->ch != e->h) {
 			seq.frame_cropping_flag = 1;
-			seq.frame_crop_right_offset = (e->cw - e->cfg.width) / 2;
-			seq.frame_crop_bottom_offset = (e->ch - e->cfg.height) / 2;
+			seq.frame_crop_right_offset = (e->cw - e->w) / 2;
+			seq.frame_crop_bottom_offset = (e->ch - e->h) / 2;
 		}
 		if (create_buffer(e, e->enc_ctx, VAEncSequenceParameterBufferType, sizeof seq, &seq, &bufs[nb++]))
 			return -EIO;

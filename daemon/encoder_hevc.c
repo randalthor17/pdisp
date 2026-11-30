@@ -22,10 +22,10 @@ static unsigned level_idc(unsigned w, unsigned h, unsigned fps)
 
 static struct hevc_params make_hevc_params(const struct encoder *e)
 {
-	return (struct hevc_params){.width = e->cfg.width,
-				    .height = e->cfg.height,
+	return (struct hevc_params){.width = e->w,
+				    .height = e->h,
 				    .fps = e->cfg.fps,
-				    .level_idc = level_idc(e->cfg.width, e->cfg.height, e->cfg.fps),
+				    .level_idc = level_idc(e->w, e->h, e->cfg.fps),
 				    .init_qp = 26,
 				    .dpb_size = NUM_RECON,
 				    .full_range = false,
@@ -36,7 +36,7 @@ static struct hevc_params make_hevc_params(const struct encoder *e)
 
 static int encode_picture_hevc(struct encoder *e, bool idr, int cur_slot, const struct ref_list *rl)
 {
-	const unsigned w = e->cfg.width, h = e->cfg.height;
+	const unsigned w = e->w, h = e->h;
 	const unsigned ctu_cols = (w + CTU_SIZE - 1) / CTU_SIZE, ctu_rows = (h + CTU_SIZE - 1) / CTU_SIZE;
 	const unsigned nslices = e->cfg.slices ? (e->cfg.slices > ctu_rows ? ctu_rows : e->cfg.slices) : 1;
 	VABufferID bufs[16 + 2 * 64];

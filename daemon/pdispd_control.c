@@ -17,6 +17,7 @@ void ctl_publish(struct pdispd *x)
 	x->cs.max_bitrate_kbps = x->C.max_bitrate;
 	x->cs.grace_secs = x->C.grace_secs;
 	x->cs.refine_frames = x->C.refine_frames;
+	x->cs.coded_scale_percent = x->C.coded_percent;
 	codec_set_format(x->C.codecs, x->cs.codecs, sizeof x->cs.codecs);
 	control_publish(&x->cs);
 }
@@ -33,6 +34,8 @@ void ctl_session_numbers(struct pdispd *x, uint64_t now)
 	const struct vsend_stats *st = vsend_stats(x->D.vs);
 	x->cs.width = x->D.width;
 	x->cs.height = x->D.height;
+	x->cs.coded_width = x->D.coded_w;
+	x->cs.coded_height = x->D.coded_h;
 	x->cs.refresh_hz = x->D.refresh_mhz / 1000.0;
 	x->cs.session_secs = (now - x->session_start_us) / 1e6;
 	double dt = (now - x->pub_us) / 1e6;

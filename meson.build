@@ -120,6 +120,8 @@ test('h264 headers unit', test_h264_headers)
 
 test_codecs = executable('test_codecs', 'tests/test_codecs.c', 'daemon/codecs.c', dependencies: proto_dep, include_directories: inc)
 test('codec sets', test_codecs)
+test_codedsize = executable('test_codedsize', 'tests/test_codedsize.c', 'daemon/codedsize.c', include_directories: inc)
+test('coded size', test_codedsize)
 
 # synthetic-frame encoder driver used by the loss recovery test
 enc_synth = executable('enc_synth', 'tests/enc_synth.c', dependencies: [encoder_dep], include_directories: inc)
@@ -145,7 +147,7 @@ test_stream = executable('test_stream', 'tests/test_stream.c', dependencies: pro
 test('video stream over a simulated link', test_stream, timeout: 300)
 
 # the daemon and the desktop test client
-pdispd = executable('pdispd', 'daemon/pdispd.c', 'daemon/pdispd_session.c', 'daemon/pdispd_mode.c', 'daemon/pdispd_input.c', 'daemon/pdispd_pairing.c', 'daemon/pdispd_rates.c', 'daemon/pdispd_control.c', 'daemon/pdispd_settings.c', 'daemon/codecs.c', 'daemon/usblink.c', 'daemon/touch.c', 'daemon/control.c', 'daemon/json.c', 'daemon/mdns.c', 'daemon/ratestep.c', dependencies: [vdisplay_dep, encoder_dep, proto_dep, dependency('libusb-1.0'), dependency('threads')], install: true)
+pdispd = executable('pdispd', 'daemon/pdispd.c', 'daemon/pdispd_session.c', 'daemon/pdispd_mode.c', 'daemon/pdispd_input.c', 'daemon/pdispd_pairing.c', 'daemon/pdispd_rates.c', 'daemon/pdispd_control.c', 'daemon/pdispd_settings.c', 'daemon/codecs.c', 'daemon/codedsize.c', 'daemon/usblink.c', 'daemon/touch.c', 'daemon/control.c', 'daemon/json.c', 'daemon/mdns.c', 'daemon/ratestep.c', dependencies: [vdisplay_dep, encoder_dep, proto_dep, dependency('libusb-1.0'), dependency('threads')], install: true)
 libav_deps = [dependency('libavcodec'), dependency('libavutil'), dependency('libswscale')]
 pdisp_view = executable('pdisp-view', 'tools/pdisp-view.c', 'tools/png.c', dependencies: [proto_dep, zlib_dep, dependency('threads'), dependency('sdl2'), meson.get_compiler('c').find_library('m')] + libav_deps)
 
@@ -357,6 +359,14 @@ test('m14 video codec negotiation', m14_codec,
 
 test('m4 loopback through the real pipeline (h264)', m4_loopback,
   args: [pdispd, pdisp_view, pdisp_pattern, meson.current_build_dir() / 'm4-artifacts-h264', '-F', 'h264'],
+  protocol: 'exitcode',
+  is_parallel: false,
+  timeout: 120,
+  suite: 'integration')
+
+test('m4 loopback through the real pipeline (coded picture at 50 percent)', m4_loopback,
+  args: [pdispd, pdisp_view, pdisp_pattern, meson.current_build_dir() / 'm4-artifacts-scaled'],
+  env: {'PDISP_DAEMON_ARGS': '-s 50', 'EXPECT_SIZE': '1152x720'},
   protocol: 'exitcode',
   is_parallel: false,
   timeout: 120,

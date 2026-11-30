@@ -90,6 +90,8 @@ static const char *state_json(char *out, size_t cap, const struct ctl_state *s)
 		jw_str(&w, "codec", s->codec);
 		jw_int(&w, "width", s->width);
 		jw_int(&w, "height", s->height);
+		jw_int(&w, "coded_width", s->coded_width);
+		jw_int(&w, "coded_height", s->coded_height);
 		jw_num(&w, "refresh_hz", s->refresh_hz);
 		jw_num(&w, "seconds", s->session_secs);
 		jw_num(&w, "fps", s->fps);
@@ -118,6 +120,7 @@ static const char *state_json(char *out, size_t cap, const struct ctl_state *s)
 	jw_int(&w, "max_bitrate_kbps", s->max_bitrate_kbps);
 	jw_int(&w, "grace_secs", s->grace_secs);
 	jw_int(&w, "refine_frames", s->refine_frames);
+	jw_int(&w, "coded_scale_percent", s->coded_scale_percent);
 	jw_str(&w, "codecs", s->codecs);
 	jw_obj_end(&w);
 	jw_obj_end(&w);
@@ -507,7 +510,8 @@ void control_publish(const struct ctl_state *s)
 	pthread_mutex_lock(&G.mu);
 	bool changed = !G.st_valid || s->session != G.st.session || s->monitor != G.st.monitor ||
 		       strcmp(s->device, G.st.device) || strcmp(s->usb_state, G.st.usb_state) ||
-		       s->grace != G.st.grace || s->width != G.st.width || s->height != G.st.height;
+		       s->grace != G.st.grace || s->width != G.st.width || s->height != G.st.height ||
+		       s->coded_width != G.st.coded_width || s->coded_height != G.st.coded_height;
 	G.st = *s;
 	G.st_valid = true;
 	if (changed)

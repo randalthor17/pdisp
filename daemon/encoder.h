@@ -21,8 +21,10 @@ struct encoder_config {
 	const char *render_node;  /* e.g. /dev/dri/renderD128; NULL picks the first node that can encode the codec */
 	unsigned width;		  /* multiple of 8 (H.264 crops the picture when it is not a multiple of 16) */
 	unsigned height;	  /* multiple of 8 */
-	unsigned fps;		  /* nominal frame rate, used for rate control */
-	unsigned bitrate_kbps;	  /* CBR: the rate. VBR: the peak rate the buffer is sized for */
+	unsigned coded_width, coded_height; /* the size of the encoded picture; 0 = width x height. Smaller: the colour
+					       conversion scales to it. Multiples of 8, not above width x height */
+	unsigned fps;			    /* nominal frame rate, used for rate control */
+	unsigned bitrate_kbps;		    /* CBR: the rate. VBR: the peak rate the buffer is sized for */
 	bool vbr; /* false: CBR (pads to the rate); true: VBR with an average of target_percent of the peak */
 	unsigned target_percent; /* VBR average as a percentage of bitrate_kbps (default 50) */
 	unsigned vbv_ms;	 /* rate-control buffer length; small keeps keyframes close to P-frame size */
@@ -59,6 +61,9 @@ void encoder_set_refine(struct encoder *enc, bool on, unsigned min_qp, unsigned 
 
 /* Name of the VA driver in use, for logs. */
 const char *encoder_description(const struct encoder *enc);
+
+/* The size of the encoded picture (the coded_width and coded_height of the configuration, or the capture size). */
+void encoder_coded_size(const struct encoder *enc, unsigned *width, unsigned *height);
 
 /* Encode one frame. `stride` is bytes per row of `bgra`. Returns 0, or a negative errno. */
 int encoder_encode(struct encoder *enc, const uint8_t *bgra, int stride, bool force_idr, struct encoder_packet *out);

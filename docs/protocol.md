@@ -82,7 +82,7 @@ extension TLVs (`u16 type, u16 length, value`); unknown TLVs are skipped, which 
     u16 udp_port
     u8  epoch                            starts at 0
     u8  security                         0 none (M4 only), 1 chacha20-poly1305 (M6)
-    u16 width, height                    the mode of the virtual output (pixels), may differ from native
+    u16 width, height                    the size of the coded picture the phone decodes. Usually the mode of the virtual output (which may differ from the phone's native size); the PC may code it smaller (setting `coded_scale_percent`), and the phone then stretches it over its screen. Touch coordinates are fractions of the screen (0..65535), so they do not depend on it
     u32 refresh_mhz
     u8  codec                            the one the PC chose from the phone's list (see "Codec choice"): 1 = HEVC Main 8-bit, 4 = H.264 High
     u8  color_range, color_primaries, color_transfer, color_matrix    H.273 codes; v1: 0 (limited), 1, 13, 1

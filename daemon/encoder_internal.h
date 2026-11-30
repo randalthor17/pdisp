@@ -28,6 +28,7 @@ struct encoder {
 
 	unsigned cw, ch;    /* the coded size: the picture size, and for H.264 rounded up to whole macroblocks (cropped
 			       when decoded) */
+	unsigned w, h;	    /* the coded picture size (the capture size when not scaled) */
 	unsigned idr_count; /* IDR pictures so far: H.264 numbers consecutive ones apart (idr_pic_id) */
 
 	VAConfigID enc_cfg, vpp_cfg;

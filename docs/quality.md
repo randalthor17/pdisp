@@ -251,3 +251,19 @@ status 1100, insufficient resources), and the daemon's USB mode switches an atta
 - Asking for an operating rate made it slower in every row (about 260 to 300 pictures/s against 340 to 466 with none): the rate lets the decoder clock
   itself down to what it was told it needs. Throughput stays well above the need, so it only matters for latency (p50 14 to 17 ms with a rate, 9 to 13 without).
   Whether the lower clock costs latency in the live session is not measured here.
+
+## Coded picture size (step 3 of the high-refresh work)
+
+The virtual output keeps the phone's native size, but the picture that is encoded and sent can be smaller: `pdispd -s PERCENT` (25 to 100, default 100) or
+`pdisp set coded_scale_percent N` (used from the next session). The encoder's colour conversion (VAAPI VPP, high-quality scaling) scales the capture to
+the coded size, and the phone stretches the decoded picture over its screen, so nothing else changes: touch coordinates are fractions of the screen, and the
+SETUP and RECONFIGURE messages already carry the stream size apart from the display size. 83% of 2304x1440 is 1912x1192, 50% is 1152x720; each side is a
+multiple of 8 and at least 64 (`daemon/codedsize.c`).
+
+- **Why it is a setting and not picked automatically.** The decoder ceilings above (about 1.1 GP/s on both devices, a 100 Hz stream of 2304x1440 needs
+  0.33) leave no reason to reduce the size for the decoder, so the default stays native. A smaller picture saves encode time and bitrate when the link or
+  the PC is the limit (text is the first thing to soften).
+- **Checked:** `tests/test_codedsize.c` (the sizes), and the loopback through the real pipeline at 50% (meson test "m4 loopback ... coded picture at 50
+  percent"): the viewer decodes 1152x720 at 58 fps with one keyframe, and the picture is the whole desktop at half size. The pixel-exact pattern and stamp
+  checks of the normal loopback cannot hold after scaling and are skipped in that variant. Not done: the tray app has no control for it yet, and the
+  picture quality and encode time at 90 or 120 Hz were not measured on a phone.

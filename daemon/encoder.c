@@ -112,6 +112,10 @@ int encoder_open(const struct encoder_config *cfg, struct encoder **out)
 	if (cfg->width < 64 || cfg->height < 64 || cfg->width % 8 || cfg->height % 8 || cfg->width > 8192 ||
 	    cfg->height > 4352 || cfg->fps == 0 || cfg->bitrate_kbps == 0)
 		return -EINVAL;
+	const unsigned coded_w = cfg->coded_width ? cfg->coded_width : cfg->width,
+		       coded_h = cfg->coded_height ? cfg->coded_height : cfg->height;
+	if (coded_w < 64 || coded_h < 64 || coded_w % 8 || coded_h % 8 || coded_w > cfg->width || coded_h > cfg->height)
+		return -EINVAL; /* the picture can be scaled down, not up */
 
 	struct encoder *e = calloc(1, sizeof *e);
 	if (!e)
@@ -124,9 +128,11 @@ int encoder_open(const struct encoder_config *cfg, struct encoder **out)
 		free(e);
 		return rc;
 	}
-	const unsigned w = cfg->width, h = cfg->height;
+	const unsigned w = cfg->width, h = cfg->height; /* the capture: the upload surface */
+	e->w = coded_w;					/* the picture that is encoded */
+	e->h = coded_h;
 	unsigned cw, ch;
-	e->be->coded_size(w, h, &cw, &ch);
+	e->be->coded_size(e->w, e->h, &cw, &ch);
 	e->cw = cw;
 	e->ch = ch;
 
@@ -211,6 +217,12 @@ const char *encoder_description(const struct encoder *enc)
 	return enc->desc;
 }
 
+void encoder_coded_size(const struct encoder *enc, unsigned *width, unsigned *height)
+{
+	*width = enc->w;
+	*height = enc->h;
+}
+
 void encoder_close(struct encoder *e)
 {
 	if (!e)
@@ -289,11 +301,14 @@ static int convert(struct encoder *e)
 	pp.output_color_properties.transfer_characteristics = 13;
 	pp.output_color_properties.matrix_coefficients = 1; /* BT.709 */
 
-	/* H.264 codes whole macroblocks: the picture goes in the top left of the larger surface (it is cropped away
-	 * when decoded) */
-	VARectangle out_region = {0, 0, (uint16_t)e->cfg.width, (uint16_t)e->cfg.height};
-	if (e->cw != e->cfg.width || e->ch != e->cfg.height)
+	/* The coded picture can be smaller than the capture (the VPP scales the whole source into the output region),
+	 * and H.264 codes whole macroblocks: the picture goes in the top left of the larger surface (it is cropped away
+	 * when decoded). */
+	VARectangle out_region = {0, 0, (uint16_t)e->w, (uint16_t)e->h};
+	if (e->cw != e->cfg.width || e->ch != e->cfg.height || e->w != e->cfg.width || e->h != e->cfg.height)
 		pp.output_region = &out_region;
+	if (e->w != e->cfg.width || e->h != e->cfg.height)
+		pp.filter_flags = VA_FILTER_SCALING_HQ;
 
 	VABufferID buf;
 	VA_OK(vaCreateBuffer(e->dpy, e->vpp_ctx, VAProcPipelineParameterBufferType, sizeof pp, 1, &pp, &buf));
