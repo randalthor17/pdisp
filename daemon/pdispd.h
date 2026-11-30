@@ -116,6 +116,8 @@ struct daemon {
 			   reconfiguration keeps it */
 	unsigned coded_w, coded_h; /* the size of the encoded picture */
 	unsigned codec_set;	   /* what this session may use: the PC's setting and what the phone can decode */
+	int codec_pref; /* the codec choose_mode found best for this phone, with the rate it reaches; bring_up tries it
+			   first */
 };
 
 /* Everything the daemon keeps between calls. One of these lives in main(); every function that needs it takes it as its

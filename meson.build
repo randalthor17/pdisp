@@ -371,3 +371,13 @@ test('m4 loopback through the real pipeline (coded picture at 50 percent)', m4_l
   is_parallel: false,
   timeout: 120,
   suite: 'integration')
+
+# the phone's HEVC decoder is said to hold only 30 Hz and its H.264 decoder 60: the daemon must pick H.264 at 60 Hz (codec and rate together).
+# Low rates on purpose: the choice is what is tested, and 90 Hz is not sustainable on a loaded desktop (the rate governor would step down mid-run).
+test('m4 loopback, the codec that reaches the higher rate (h264 at 60 Hz)', m4_loopback,
+  args: [pdispd, pdisp_view, pdisp_pattern, meson.current_build_dir() / 'm4-artifacts-codecrate', '-F', 'hevc,h264', '-r', '30,60', '-M', 'hevc=30,h264=60'],
+  env: {'PDISP_DAEMON_ARGS': '-R 60', 'EXPECT_CODEC': 'h264', 'EXPECT_HZ': '60'},
+  protocol: 'exitcode',
+  is_parallel: false,
+  timeout: 120,
+  suite: 'integration')

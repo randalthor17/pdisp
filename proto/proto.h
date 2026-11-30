@@ -12,7 +12,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define PROTO_VERSION 1
+#define PROTO_VERSION 2
 #define PROTO_MAX_CTL_PAYLOAD (1u << 20)
 
 #define PROTO_NAME_MAX 64 /* device_name, including the terminating NUL */
@@ -61,6 +61,14 @@ enum { PROTO_CAP_TOUCH = 1, PROTO_CAP_STYLUS = 2, PROTO_CAP_HDR10 = 4, PROTO_CAP
 enum { PROTO_CODEC_HEVC = 1, PROTO_CODEC_AV1 = 2, PROTO_CODEC_HEVC_MAIN10 = 3, PROTO_CODEC_H264 = 4 };
 enum { PROTO_SECURITY_NONE = 0, PROTO_SECURITY_CHACHA20POLY1305 = 1 };
 
+/* A video codec the phone can decode. `max_refresh_mhz` is the highest display rate its decoder holds with this codec
+ * (0: no limit known): the PC picks the codec and the rate together, so a codec that tops out lower on this device
+ * loses to one that reaches the rate asked for. */
+struct proto_codec_offer {
+	uint8_t codec; /* PROTO_CODEC_* */
+	uint32_t max_refresh_mhz;
+};
+
 struct proto_hello {
 	uint16_t proto_min, proto_max;
 	char device_name[PROTO_NAME_MAX];
@@ -70,7 +78,7 @@ struct proto_hello {
 	uint16_t inset_left, inset_top, inset_right, inset_bottom;
 	uint32_t refresh_mhz[PROTO_MAX_RATES];
 	uint8_t n_refresh;
-	uint8_t codecs[PROTO_MAX_CODECS];
+	struct proto_codec_offer codecs[PROTO_MAX_CODECS];
 	uint8_t n_codecs;
 	uint8_t max_touch_points;
 	uint16_t max_udp_payload;

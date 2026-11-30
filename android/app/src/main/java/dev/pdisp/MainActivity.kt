@@ -179,6 +179,13 @@ class MainActivity : ComponentActivity() {
      *  FILE (in this app's files directory, `adb push` it there) as fast as the decoder takes it and logs one line of results (tag pdisp), also
      *  written to bench-result.txt beside it. Only a file name is accepted, so nothing outside the app's directory is read. */
     private fun runBenchmark(i: Intent) {
+        if (i.getStringExtra("bench") == "probe") { // `--es bench probe`: which of the display's rates each codec's decoder holds, logged and written to bench-result.txt
+            val d = session.displayInfo()
+            val line = PdispNative.nativeProbeCodecs(d.width, d.height, d.rates, (1 shl 1) or (1 shl 4) /* bit PROTO_CODEC_*: HEVC (1) and H.264 (4) */)
+            Log.i("pdisp", "bench result: probe ${d.width}x${d.height} rates ${d.rates.toList()}: $line")
+            getExternalFilesDir(null)?.let { java.io.File(it, "bench-result.txt").writeText("probe: $line\n") }
+            return
+        }
         val dir = getExternalFilesDir(null) ?: return
         val file = java.io.File(dir, java.io.File(i.getStringExtra("bench") ?: return).name)
         val codec = if (i.getStringExtra("codec") == "h264") 4 else 1

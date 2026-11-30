@@ -201,8 +201,10 @@ int proto_hello_encode(const struct proto_hello *m, uint8_t *out, size_t cap)
 	for (int i = 0; i < m->n_refresh; i++)
 		w32(&w, m->refresh_mhz[i]);
 	w16(&w, m->n_codecs);
-	for (int i = 0; i < m->n_codecs; i++)
-		w8(&w, m->codecs[i]);
+	for (int i = 0; i < m->n_codecs; i++) {
+		w8(&w, m->codecs[i].codec);
+		w32(&w, m->codecs[i].max_refresh_mhz);
+	}
 	w8(&w, m->max_touch_points);
 	w16(&w, m->max_udp_payload);
 	wstr(&w, m->app_version, PROTO_VERSION_STR_MAX);
@@ -234,8 +236,10 @@ int proto_hello_decode(const uint8_t *buf, size_t len, struct proto_hello *m)
 	uint16_t nc = r16(&r);
 	if (!r.err && nc > PROTO_MAX_CODECS)
 		r.err = -EMSGSIZE;
-	for (int i = 0; i < nc && !r.err; i++)
-		m->codecs[i] = r8(&r);
+	for (int i = 0; i < nc && !r.err; i++) {
+		m->codecs[i].codec = r8(&r);
+		m->codecs[i].max_refresh_mhz = r32(&r);
+	}
 	m->n_codecs = (uint8_t)nc;
 	m->max_touch_points = r8(&r);
 	m->max_udp_payload = r16(&r);

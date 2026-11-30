@@ -56,3 +56,5 @@ For measuring a device's decoder (`docs/quality.md`, "Decoder ceiling"): `tests/
 slice per picture) to the app's files directory and starts `MainActivity` with `--es bench FILE --es codec hevc|h264 --ei width W --ei height H [--ei rate HZ] [--ei seconds S]`.
 The app decodes the file in a loop for S seconds (default 10) without showing it, logs one result line (tag `pdisp`) and writes it to `bench-result.txt` beside the recording. Only
 a file name is accepted, so nothing outside the app's own directory is read.
+`--es bench probe` instead of a file name prints which of the display's refresh rates each codec's decoder holds (the limits the app sends in HELLO), for example
+`probe 2304x1440 rates [90000, 60000, 30000]: HEVC 90 Hz, H.264 90 Hz`, in the log and in `bench-result.txt`. It needs no PC.

@@ -1,4 +1,4 @@
-# pdisp protocol, version 1 (draft 1)
+# pdisp protocol, version 2 (draft 1)
 
 Status: reviewed; the open questions at the end are settled (section 8). Implementation in progress: the wire codecs are in
 `proto/` (M4). Still subject to change while the congestion control and the secure handshake (M6) are designed.
@@ -62,7 +62,7 @@ extension TLVs (`u16 type, u16 length, value`); unknown TLVs are skipped, which 
 
 **HELLO** (phone to PC, the first message after the secure handshake):
 
-    u16 proto_min, u16 proto_max         supported protocol versions, this document is version 1
+    u16 proto_min, u16 proto_max         supported protocol versions, this document is version 2
     string device_name
     u32 device_caps                      bit0 touch, bit1 stylus, bit2 hdr10, bit3 wide gamut, bit4 hlg
     u16 native_width, native_height      pixels, in the orientation the app will display
@@ -70,7 +70,7 @@ extension TLVs (`u16 type, u16 length, value`); unknown TLVs are skipped, which 
     u8  orientation                      0 landscape, 1 portrait, 2 reverse landscape, 3 reverse portrait
     u16 inset_left, inset_top, inset_right, inset_bottom   safe-area insets in pixels
     list<u32> refresh_mhz                supported refresh rates in millihertz, e.g. 60000, 90000, 120000
-    list<u8>  codecs                     the video codecs the phone decodes in hardware: 1 = HEVC Main 8-bit, 4 = H.264 High (at least one of them); 2 = AV1, 3 = HEVC Main10 are reserved
+    list<codec_offer> codecs             the video codecs the phone decodes in hardware (at least one): per entry `u8 codec` (1 = HEVC Main 8-bit, 4 = H.264 High; 2 = AV1, 3 = HEVC Main10 are reserved) and `u32 max_refresh_mhz`, the highest display rate in `refresh_mhz` that this codec's decoder holds on this phone (0: no limit known)
     u8  max_touch_points
     u16 max_udp_payload                  largest UDP payload the phone will accept, at least 1200
     string app_version
@@ -137,9 +137,12 @@ because SETUP carries the real mode; the compositor modeset takes about a second
 
 ### 2.4 Codec choice
 
-The phone lists in HELLO the codecs it decodes in hardware (and that the user left on in its settings). The PC has its own setting of allowed codecs
-(`pdispd -c`, `pdisp set codecs`). The PC takes the **best codec in both lists that its GPU can encode**: HEVC before H.264 (the same picture takes
-fewer bits), and sends it as `codec` in SETUP. It tries the next one if the encoder for the best cannot be opened. The choice is made once per session: a
+The phone lists in HELLO the codecs it decodes in hardware (and that the user left on in its settings), each with the highest display rate its decoder
+holds for that codec (found with throwaway decoders and the operating-rate ladder: a vendor refuses an operating rate it cannot reserve, and that can differ
+between HEVC and H.264). The PC has its own setting of allowed codecs (`pdispd -c`, `pdisp set codecs`). **The PC chooses the codec and the rate
+together**: for each codec in both lists the rate it reaches is the highest display rate within the user's cap, within what the device was found to
+sustain, and within that codec's own limit; the codec that reaches the highest rate wins, and HEVC wins a tie (the same picture takes fewer bits). The
+choice goes in SETUP (`codec` and the mode). It tries the next codec if the encoder for the first cannot be opened. The choice is made once per session: a
 RECONFIGURE keeps it. If the two lists have nothing in common the PC answers REJECT (reason 4) with a text that names both sides, and creates no output.
 A phone must not accept a SETUP whose codec it did not list.
 
@@ -329,7 +332,7 @@ seconds. Sent every second. Used to turn `capture_us` into glass-to-glass latenc
 
 - The phone states a range `[proto_min, proto_max]`; the PC picks the highest version it supports in the range or REJECTs.
 - Unknown message types, TLVs and UDP packet types are skipped. Reserved fields are sent as 0 and ignored.
-- A change that breaks parsing of existing messages needs a new major version in the range; adding messages or TLVs does not.
+- A change that breaks parsing of existing messages needs a new major version in the range; adding messages or TLVs does not. Version 2 changed the HELLO codec list from `u8` entries to codec offers (above); a version 1 phone gets REJECT reason 1 instead of a misparsed HELLO.
 
 ## 5. Sender behaviour (informative)
 

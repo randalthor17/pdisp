@@ -8,6 +8,7 @@
 # MAX_P99_MS (80), MAX_FREEZE_MS (none), MIN_CHECK_PCT (90), MAX_IDR (1), MAX_GIVEN_UP (none),
 # GLASS_MAX_MS (100: the pixel-stamped application-to-decoded latency, p99), EXPECT_OFFSET_US (0) and OFFSET_TOL_US (2000):
 # the clock offset the viewer must estimate, for a viewer run with a skewed clock (extra argument -K).
+# EXPECT_CODEC (hevc or h264) and EXPECT_HZ: the codec and refresh rate the daemon must have chosen (the viewer's -M limits decide them).
 # EXPECT_SIZE (e.g. 1152x720): the daemon runs with a scaled coded picture (PDISP_DAEMON_ARGS="-s 50"). The pixel-exact pattern and stamp checks cannot hold
 # after scaling, so they are skipped; the decoded size, the decode statistics and a snapshot with real content are checked instead.
 set -u
@@ -81,6 +82,12 @@ awk -v l="$p99" -v m="${MAX_P99_MS:-80}" 'BEGIN { exit !(l < m) }' || fail "capt
 [ "$idr" -ge 1 ] && [ "$idr" -le "${MAX_IDR:-1}" ] || fail "$idr IDRs decoded (allowed 1 to ${MAX_IDR:-1})"
 [ -z "${MAX_GIVEN_UP:-}" ] || [ "$given" -le "$MAX_GIVEN_UP" ] || fail "gave up on $given frames (allowed $MAX_GIVEN_UP)"
 [ -n "${PDISP_TEST_SLOW:-}" ] || [ "$checks" -ge 5 ] || fail "only $checks periodic pattern checks ran"
+if [ -n "${EXPECT_CODEC:-}" ]; then
+	grep -q "encoder: $EXPECT_CODEC," "$dlog" || fail "the daemon did not use the $EXPECT_CODEC encoder"
+fi
+if [ -n "${EXPECT_HZ:-}" ]; then
+	grep -q "virtual output [0-9]*x[0-9]*@$EXPECT_HZ\\." "$dlog" || fail "the virtual output is not at $EXPECT_HZ Hz"
+fi
 if [ -n "${EXPECT_SIZE:-}" ]; then
 	size=$(echo "$summary" | tr ' ' '\n' | grep "^final_size=" | head -1 | cut -d= -f2)
 	[ "$size" = "$EXPECT_SIZE" ] || fail "the viewer decoded $size, expected $EXPECT_SIZE"

@@ -139,7 +139,7 @@ static struct proto_hello sample_hello(void)
 	m.refresh_mhz[1] = 90000;
 	m.refresh_mhz[2] = 120000;
 	m.n_codecs = 1;
-	m.codecs[0] = PROTO_CODEC_HEVC;
+	m.codecs[0] = (struct proto_codec_offer){PROTO_CODEC_HEVC, 90000};
 	m.max_touch_points = 10;
 	m.max_udp_payload = 1472;
 	snprintf(m.app_version, sizeof m.app_version, "0.1.0");

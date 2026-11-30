@@ -139,11 +139,16 @@ series only. The 6.6 Mbit/s collapse itself did not happen again in the runs aft
 1. **The PC picks the highest rate the phone offers that is at or below its cap `-R`, default 60.** The default stays 60 because that is the only rate that
    was clean on every link measured: tablet over Wi-Fi 60 Hz clean, 90 Hz about 30 times the repairs and 6 extra keyframes; Pixel over USB 120 Hz works
    but the phone is at its limit (see above and the decode-time rule). `-R 90` or `-R 120` is the user's call.
-2. **The phone only offers rates its decoder can hold** (`limit_rates_to_decoder` in `session.c`, before HELLO): each display rate is tried as the decoder's
-   operating rate with a throwaway decoder, and a rate the vendor refuses is not offered (the lowest always stays). So `-R 120` on the Tab S9 FE, whose
-   decoder refuses 110 and 120, should now give 90 and never a 120 it cannot decode. This replaces the idea of clamping to the display's maximum, because
-   the display and the decoder disagree on that tablet. Checked on the Pixel 8a (both rates kept, 120 chosen with `-R 120`). Not checked on the tablet: it
-   is not on adb, so the new app was not installed there.
+2. **The phone says what each codec's decoder can hold, and the PC picks the codec and the rate together** (`probe_codec_limits` in `session.c`, `codec_choose` in
+   `daemon/codecs.c`; step 4 of the high-refresh work). Before HELLO the phone tries every display rate as the decoder's operating rate with a throwaway
+   decoder, once for HEVC and once for H.264, and reports the highest rate each holds (the lowest always counts). A vendor refuses an operating rate it
+   cannot reserve (the Tab S9 FE refuses 110 and 120 although its panel runs 120), and that can differ between the codecs. The PC takes, for each codec both
+   sides allow, the highest display rate within the cap, within what the device sustains and within that codec's limit, and uses the codec that reaches the
+   highest one, HEVC on a tie. On the Tab S9 FE and the Pixel 8a today the two codecs have the same limit, so HEVC stays the choice; the logic matters for
+   a device where H.264 holds a rate HEVC does not. The tests: `tests/test_codecs.c` (the rule) and a loopback where the viewer says its HEVC holds 30 Hz and
+   its H.264 60 (`viewer -M`): the daemon picks H.264 at 60. Checked on the Tab S9 FE with a test build (`--es bench probe`, no PC needed): HEVC 90 Hz and H.264 90 Hz, the top of its panel (90, 60 and 30 Hz modes), so
+   it cannot show a difference between the codecs; the Pixel 8a was not probed. Not checked: that the operating-rate refusal really means the decoder cannot
+   sustain the rate (the decode benchmark above suggests it often could).
 3. **The phone shows the panel in the mode that matches the stream** (`RefreshPolicy`, `Session.applyPanelMode`; step 2 of the high-refresh work). Before, the
    app asked the window for 60 Hz whatever the stream was, which fought the native `ANativeWindow_setFrameRate`. Now, once the PC has chosen a rate (and again
    after a rate change), the window asks for the display mode with that rate (`preferredDisplayModeId`): the stream's own rate if the panel has it; else the lowest

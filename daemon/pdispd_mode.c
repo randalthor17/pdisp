@@ -9,14 +9,20 @@ int choose_mode(struct pdispd *x, const struct proto_hello *h, struct edid_param
 {
 	unsigned w = x->C.force_w ? x->C.force_w : h->native_width, hh = x->C.force_h ? x->C.force_h : h->native_height;
 	unsigned refresh_mhz = x->C.force_mhz;
+	/* The codec and the rate are chosen together: each codec reaches the highest rate within the cap and within
+	 * what the phone says its decoder holds for it. A session keeps its codec across a reconfiguration, so then
+	 * only that one is considered. */
+	unsigned allowed = x->D.codec_set;
+	if (x->D.codec && (allowed & (1u << x->D.codec)))
+		allowed = 1u << x->D.codec;
+	unsigned cap = x->C.max_hz_mhz;
+	if (x->rate_limit_mhz && x->rate_limit_mhz < cap)
+		cap = x->rate_limit_mhz;
+	struct codec_choice cc = codec_choose(allowed, h->codecs, h->n_codecs, h->refresh_mhz, h->n_refresh, cap);
+	x->D.codec_pref = cc.codec;
 	if (!refresh_mhz) {
-		unsigned limit = x->C.max_hz_mhz; /* the user's cap is a ceiling; a rate this device was found unable to
-						  sustain lowers it for the session */
-		if (x->rate_limit_mhz && x->rate_limit_mhz < limit)
-			limit = x->rate_limit_mhz;
-		for (int i = 0; i < h->n_refresh; i++)
-			if (h->refresh_mhz[i] <= limit && h->refresh_mhz[i] > refresh_mhz)
-				refresh_mhz = h->refresh_mhz[i];
+		refresh_mhz =
+			cc.refresh_mhz; /* within the user's cap, and the rate this device was found able to sustain */
 		if (!refresh_mhz)
 			refresh_mhz = h->n_refresh ? h->refresh_mhz[0] : 60000;
 	}
@@ -76,11 +82,21 @@ int bring_up(struct pdispd *x, const struct edid_params *ep, const struct edid_t
 	}
 	unsigned coded_w, coded_h;
 	coded_size_for(x->D.width, x->D.height, x->C.coded_percent, &coded_w, &coded_h);
-	/* The codec is chosen once per session (the best one the phone and the PC both have that this GPU can encode);
-	 * a reconfiguration keeps it. */
+	/* The codec is chosen once per session: the one choose_mode found reaches the highest rate on this phone, then
+	 * the others in order of preference if this GPU cannot encode it. A reconfiguration keeps it. */
 	err = -ENODEV;
-	for (int codec = x->D.codec ? x->D.codec : codec_best(x->D.codec_set); codec;
-	     codec = x->D.codec ? 0 : codec_next(x->D.codec_set, codec)) {
+	int order[4], n_order = 0;
+	if (x->D.codec) {
+		order[n_order++] = x->D.codec;
+	} else {
+		if (x->D.codec_pref && (x->D.codec_set & (1u << x->D.codec_pref)))
+			order[n_order++] = x->D.codec_pref;
+		for (int c = codec_best(x->D.codec_set); c; c = codec_next(x->D.codec_set, c))
+			if (c != x->D.codec_pref)
+				order[n_order++] = c;
+	}
+	for (int k = 0; k < n_order; k++) {
+		const int codec = order[k];
 		struct encoder_config ec = {.codec = codec == PROTO_CODEC_H264 ? ENCODER_H264 : ENCODER_HEVC,
 					    .render_node = x->C.render_node,
 					    .width = x->D.width,

@@ -44,5 +44,8 @@ object PdispNative {
 
     /** The decode-only benchmark (bench.c): feeds the recording at `path` (Annex B, one slice per picture) to the decoder for `seconds`
      *  and returns one line of results, or one starting with "error:". `codec` is PROTO_CODEC_HEVC (1) or PROTO_CODEC_H264 (4). */
+    /** The per-codec decoder limits the session would send in HELLO (session.c probe_codec_limits), for `rates` in millihertz and a PROTO_CODEC_* mask. */
+    external fun nativeProbeCodecs(width: Int, height: Int, rates: IntArray, codecs: Int): String
+
     external fun nativeBenchDecode(path: String, codec: Int, width: Int, height: Int, operatingRate: Int, seconds: Int, surface: Surface): String
 }

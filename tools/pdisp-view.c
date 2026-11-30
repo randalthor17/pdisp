@@ -603,6 +603,8 @@ static void usage(const char *argv0)
 		"latency\n"
 		"  -g SECS      with -G: ignore the first SECS seconds of stamps\n"
 		"  -F CODECS     the codecs to say this viewer can decode: hevc (default), h264 or hevc,h264\n"
+		"  -M LIMITS     the highest rate each codec is said to hold, e.g. hevc=60,h264=120 (default: no "
+		"limit); the PC picks codec and rate together\n"
 		"  -L pct        drop this percentage of incoming datagrams at random\n"
 		"  -B hz:pct     drop this percentage of incoming datagrams while the stream is faster than hz (a "
 		"phone that cannot keep up)\n"
@@ -635,6 +637,8 @@ int main(int argc, char **argv)
 	double secs = 10, drop_pct = 0;
 	const char *snap = NULL, *rates = "60",
 		   *offer = "hevc"; /* offer: the codecs to say this viewer can decode (-F) */
+	unsigned limit_hevc = 0,
+		 limit_h264 = 0; /* -M: the highest rate (millihertz) each codec is said to hold; 0 = no limit */
 	bool check = false;
 	optind = 3;
 	int opt;
@@ -644,7 +648,7 @@ int main(int argc, char **argv)
 	bool insecure = false;
 	double change_after = 0;
 	unsigned change_w = 0, change_h = 0;
-	while ((opt = getopt(argc, argv, "W:H:r:D:S:o:cGg:wL:B:K:X:i:j:J:q:C:F:IQvh")) != -1) {
+	while ((opt = getopt(argc, argv, "W:H:r:D:S:o:cGg:wL:B:K:X:i:j:J:q:C:F:M:IQvh")) != -1) {
 		switch (opt) {
 		case 'W':
 			nw = (unsigned)atoi(optarg);
@@ -679,6 +683,12 @@ int main(int argc, char **argv)
 			break;
 		case 'F':
 			offer = optarg;
+			break;
+		case 'M': /* hevc=HZ,h264=HZ */
+			if (strstr(optarg, "hevc="))
+				limit_hevc = (unsigned)(atof(strstr(optarg, "hevc=") + 5) * 1000 + 0.5);
+			if (strstr(optarg, "h264="))
+				limit_h264 = (unsigned)(atof(strstr(optarg, "h264=") + 5) * 1000 + 0.5);
 			break;
 		case 'w':
 			V.window = true;
@@ -804,9 +814,9 @@ int main(int argc, char **argv)
 			break;
 	}
 	if (strstr(offer, "hevc"))
-		hello.codecs[hello.n_codecs++] = PROTO_CODEC_HEVC;
+		hello.codecs[hello.n_codecs++] = (struct proto_codec_offer){PROTO_CODEC_HEVC, limit_hevc};
 	if (strstr(offer, "h264"))
-		hello.codecs[hello.n_codecs++] = PROTO_CODEC_H264;
+		hello.codecs[hello.n_codecs++] = (struct proto_codec_offer){PROTO_CODEC_H264, limit_h264};
 	hello.max_touch_points = 10;
 	hello.max_udp_payload = 1472;
 	snprintf(hello.app_version, sizeof hello.app_version, "test");

@@ -47,7 +47,8 @@ struct session {
 				    impossible (do not retry) */
 	atomic_int stage;	 /* what the connection is doing, for the UI: STAGE_* */
 	atomic_uint pair_code;	 /* the pairing code to compare, while stage is STAGE_PAIRING */
-	atomic_uint stream_mhz; /* the refresh rate of the stream being decoded (0 before the PC has set one up); the app shows the panel in the matching mode */
+	atomic_uint stream_mhz;	 /* the refresh rate of the stream being decoded (0 before the PC has set one up); the
+				    app shows the panel in the matching mode */
 	atomic_uint info[8];	 /* live numbers while streaming: width, height, fps x 10, decoded, lost frames, IDR
 				    requests, touches sent, touches acknowledged */
 	atomic_int brightness;	 /* the screen brightness the PC asked for, 0..100, or -1 while it never did */
@@ -57,6 +58,8 @@ struct session {
 	char identity_dir[512]; /* the app's private files directory: the device key and the PCs it has paired with */
 	int usb_fd;		/* >= 0: talk over this USB accessory descriptor instead of the network */
 	unsigned port, width, height, dpi, n_rates, rates_mhz[PROTO_MAX_RATES];
+	unsigned codec_max_mhz[8]; /* per PROTO_CODEC_*: the highest display rate that codec's decoder holds (0: not
+				      probed, no limit) */
 
 	pthread_mutex_t ctl_mu; /* guards ctl_fd */
 	int ctl_fd; /* the control socket while the session thread has it open: nativeStop shuts it down to wake a
@@ -288,33 +291,38 @@ static int open_codec(struct session *s, const struct proto_stream_params *p)
 
 static void drain_output(struct session *s);
 
-/* Which of the display's refresh rates the decoder can really sustain: a vendor refuses an operating rate above what it
- * can reserve in real time (the Tab S9 FE refuses 110 and 120 although its panel runs 120). The PC picks from the rates
- * in HELLO, so a rate the decoder would not hold must not be in it. Throwaway decoders without a surface, like in
- * open_codec. Rates are only removed, never added, and the lowest always stays. */
-static void limit_rates_to_decoder(struct session *s)
+/* Which of the display's refresh rates each codec's decoder can really sustain: a vendor refuses an operating rate
+ * above what it can reserve in real time (the Tab S9 FE refuses 110 and 120 although its panel runs 120, and that can
+ * differ between HEVC and H.264). The result goes to the PC in HELLO as a limit per codec, and the PC picks the codec
+ * and the rate together. Every display rate stays in the list; the lowest always counts as held. Throwaway decoders
+ * without a surface, like in open_codec. */
+static void probe_codec_limits(struct session *s)
 {
 	if (s->n_rates < 2)
-		return;
-	struct proto_stream_params p;
-	memset(&p, 0, sizeof p);
-	p.width = (uint16_t)s->width;
-	p.height = (uint16_t)s->height;
-	p.codec = (s->codecs & (1u << PROTO_CODEC_HEVC))
-			  ? PROTO_CODEC_HEVC
-			  : PROTO_CODEC_H264; /* the PC has not chosen yet: probe the one it will prefer */
-	unsigned keep = 0, lowest = s->rates_mhz[0];
+		return; /* nothing to choose between: no limit */
+	unsigned lowest = s->rates_mhz[0];
 	for (unsigned i = 0; i < s->n_rates; i++)
 		if (s->rates_mhz[i] < lowest)
 			lowest = s->rates_mhz[i];
-	for (unsigned i = 0; i < s->n_rates; i++) {
-		unsigned hz = (s->rates_mhz[i] + 500) / 1000;
-		if (s->rates_mhz[i] == lowest || try_codec(s, &p, 3, (int)hz, true) == 0)
-			s->rates_mhz[keep++] = s->rates_mhz[i];
-		else
-			LOGI("the decoder cannot hold %u Hz: not offered", hz);
+	static const int codecs[] = {PROTO_CODEC_HEVC, PROTO_CODEC_H264};
+	for (unsigned k = 0; k < sizeof codecs / sizeof codecs[0]; k++) {
+		const int c = codecs[k];
+		if (!(s->codecs & (1u << c)))
+			continue;
+		struct proto_stream_params p;
+		memset(&p, 0, sizeof p);
+		p.width = (uint16_t)s->width;
+		p.height = (uint16_t)s->height;
+		p.codec = (uint8_t)c;
+		unsigned best = lowest;
+		for (unsigned i = 0; i < s->n_rates; i++) {
+			unsigned hz = (s->rates_mhz[i] + 500) / 1000;
+			if (s->rates_mhz[i] > best && try_codec(s, &p, 3, (int)hz, true) == 0)
+				best = s->rates_mhz[i];
+		}
+		s->codec_max_mhz[c] = best;
+		LOGI("%s decoder holds up to %u Hz of the display's rates", codec_label(c), (best + 500) / 1000);
 	}
-	s->n_rates = keep;
 }
 
 /* vrecv's decode callback: copy the access unit into a free codec input buffer. Non-zero means the decoder could not
@@ -460,9 +468,11 @@ static int send_hello(struct session *s, struct net_ctl *ctl, uint16_t type)
 	for (unsigned i = 0; i < s->n_rates && i < PROTO_MAX_RATES; i++)
 		h.refresh_mhz[h.n_refresh++] = s->rates_mhz[i];
 	if (s->codecs & (1u << PROTO_CODEC_HEVC))
-		h.codecs[h.n_codecs++] = PROTO_CODEC_HEVC;
+		h.codecs[h.n_codecs++] =
+			(struct proto_codec_offer){PROTO_CODEC_HEVC, s->codec_max_mhz[PROTO_CODEC_HEVC]};
 	if (s->codecs & (1u << PROTO_CODEC_H264))
-		h.codecs[h.n_codecs++] = PROTO_CODEC_H264;
+		h.codecs[h.n_codecs++] =
+			(struct proto_codec_offer){PROTO_CODEC_H264, s->codec_max_mhz[PROTO_CODEC_H264]};
 	h.max_touch_points = 10;
 	h.max_udp_payload = 1472;
 	snprintf(h.app_version, sizeof h.app_version, "0.1");
@@ -568,7 +578,7 @@ static void *run(void *arg)
 	uint16_t type;
 	const uint8_t *payload;
 	size_t plen;
-	limit_rates_to_decoder(s);
+	probe_codec_limits(s);
 	if (send_hello(s, &ctl, PROTO_CTL_HELLO) != 0) {
 		set_status(s, "cannot send HELLO");
 		goto out;
@@ -978,7 +988,8 @@ JNIEXPORT jlong JNICALL Java_dev_pdisp_PdispNative_nativeStartUsb(JNIEnv *env, j
 /* Why the session ended on its own: 0 we stopped it, 1 the link failed (the app should try again), 2 it was refused or
  * cannot work (it should not). */
 /* The connection stage, the pairing code and the live numbers (see struct session): int[12] = stage, pair code,
- * info[0..7], then the brightness the PC asked for (-1: none), then the stream's refresh rate in millihertz (0: not set up yet). */
+ * info[0..7], then the brightness the PC asked for (-1: none), then the stream's refresh rate in millihertz (0: not set
+ * up yet). */
 JNIEXPORT jintArray JNICALL Java_dev_pdisp_PdispNative_nativeInfo(JNIEnv *env, jclass cls, jlong handle)
 {
 	(void)cls;
@@ -1112,4 +1123,35 @@ JNIEXPORT void JNICALL Java_dev_pdisp_PdispNative_nativeTouch(JNIEnv *env, jclas
 		s->touch_pushed++;
 	}
 	pthread_mutex_unlock(&s->in_mu);
+}
+
+/* The per-codec decoder limits (probe_codec_limits) without a session, for checking a device from adb: returns "hevc 90
+ * Hz, h264 120 Hz" for the display rates given (millihertz) and the codecs in `codecs` (a PROTO_CODEC_* mask). */
+JNIEXPORT jstring JNICALL Java_dev_pdisp_PdispNative_nativeProbeCodecs(JNIEnv *env, jclass cls, jint width, jint height,
+								       jintArray rates, jint codecs)
+{
+	(void)cls;
+	struct session *s = calloc(1, sizeof *s);
+	if (!s)
+		return (*env)->NewStringUTF(env, "error: out of memory");
+	s->width = (unsigned)width;
+	s->height = (unsigned)height;
+	s->codecs = (unsigned)codecs;
+	jsize nr = (*env)->GetArrayLength(env, rates);
+	if (nr > PROTO_MAX_RATES)
+		nr = PROTO_MAX_RATES;
+	jint r[PROTO_MAX_RATES];
+	(*env)->GetIntArrayRegion(env, rates, 0, nr, r);
+	for (jsize i = 0; i < nr; i++)
+		s->rates_mhz[s->n_rates++] = (unsigned)r[i];
+	probe_codec_limits(s);
+	char out[160] = "";
+	static const int cs[] = {PROTO_CODEC_HEVC, PROTO_CODEC_H264};
+	for (unsigned k = 0; k < sizeof cs / sizeof cs[0]; k++)
+		if (s->codecs & (1u << cs[k]))
+			snprintf(out + strlen(out), sizeof out - strlen(out), "%s%s %u Hz", out[0] ? ", " : "",
+				 codec_label(cs[k]), (s->codec_max_mhz[cs[k]] + 500) / 1000);
+	free(s);
+	jstring js = (*env)->NewStringUTF(env, out[0] ? out : "no limit probed (fewer than two rates)");
+	return js;
 }

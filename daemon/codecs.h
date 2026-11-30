@@ -19,7 +19,21 @@ unsigned codec_set_parse(const char *s);
 void codec_set_format(unsigned set, char *buf, size_t cap);
 
 /* The codecs of a HELLO codec list that the PC can encode, as a set. */
-unsigned codec_set_from_list(const uint8_t *codecs, unsigned n);
+unsigned codec_set_from_offers(const struct proto_codec_offer *offers, unsigned n);
+
+struct codec_choice {
+	int codec;	      /* PROTO_CODEC_*, 0 if `allowed` has none of the offered codecs */
+	unsigned refresh_mhz; /* the rate that codec reaches (see codec_choose), 0 if no listed rate is within its
+				 limits */
+};
+
+/* Chooses the codec and the display rate together. For every codec in `allowed` that the phone offers, the rate it
+ * reaches is the highest of `rates_mhz` that is at most `limit_mhz` (the cap, and what the device was found to sustain)
+ * and at most the codec's own `max_refresh_mhz` from the phone (0 = no limit). The codec that reaches the highest rate
+ * wins, and HEVC wins a tie (it is the more efficient one). So a device whose HEVC decoder holds 90 Hz but whose H.264
+ * decoder holds 120 Hz gets H.264 at 120 when the cap allows it, and HEVC otherwise. */
+struct codec_choice codec_choose(unsigned allowed, const struct proto_codec_offer *offers, unsigned n_offers,
+				 const uint32_t *rates_mhz, unsigned n_rates, unsigned limit_mhz);
 
 /* The best codec in `set`: HEVC (more efficient) before H.264. Returns its PROTO_CODEC_* value, or 0 if the set is
  * empty. */

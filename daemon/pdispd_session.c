@@ -362,11 +362,11 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 	}
 	/* the video codec: what the phone can decode, within what this PC allows (the encoder is opened in bring_up,
 	 * which may find the GPU cannot do the best one) */
-	unsigned codec_set = x->C.codecs & codec_set_from_list(hello.codecs, hello.n_codecs);
+	unsigned codec_set = x->C.codecs & codec_set_from_offers(hello.codecs, hello.n_codecs);
 	if (!codec_set) {
 		char pc[24], ph[24];
 		codec_set_format(x->C.codecs, pc, sizeof pc);
-		codec_set_format(codec_set_from_list(hello.codecs, hello.n_codecs), ph, sizeof ph);
+		codec_set_format(codec_set_from_offers(hello.codecs, hello.n_codecs), ph, sizeof ph);
 		LOG("no video codec in common: this PC allows %s, the phone offers %s", pc, *ph ? ph : "none of them");
 		char why[PROTO_TEXT_MAX];
 		snprintf(why, sizeof why, "no video codec in common (this PC allows %s, the phone can decode %s)", pc,
@@ -378,6 +378,8 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 	bool codec_kept =
 		x->D.codec &&
 		(codec_set & (1u << x->D.codec)); /* the encoder kept for a returning phone can serve this one */
+	if (!codec_kept)
+		x->D.codec = 0; /* a different codec: choose_mode and the encoder start again from the phone's offer */
 
 	x->hello = hello;
 	x->have_dev_pub = !x->C.insecure;
@@ -400,14 +402,15 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 		reject(ctl, (uint16_t)reason, why);
 		return END_REJECTED;
 	}
+	if (x->D.codec_pref && x->D.codec_pref != codec_best(codec_set))
+		LOG("codec %s: it holds %.0f Hz on this phone, more than %s", codec_name(x->D.codec_pref),
+		    ep.refresh_mhz / 1000.0, codec_name(codec_best(codec_set)));
 
 	/* the monitor: still there from before (a phone that came back in time), or new */
 	if (x->D.vd && x->D.enc && codec_kept && x->D.width == ep.width && x->D.height == ep.height &&
 	    x->D.refresh_mhz == ep.refresh_mhz) {
 		LOG("the virtual output %ux%u is still there: reusing it", x->D.width, x->D.height);
 	} else {
-		if (!codec_kept)
-			x->D.codec = 0; /* a different codec: the encoder is opened again */
 		int err = bring_up(x, &ep, &timing, edid);
 		if (err == -ENODEV && !x->D.vd) {
 			LOG("no free evdi device");
