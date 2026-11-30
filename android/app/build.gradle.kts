@@ -43,6 +43,10 @@ android {
         }
     }
     buildTypes {
+        debug {
+            // PDISP_APP_ID_SUFFIX=.test installs a debug build beside the release one (different signature, so it could not replace it)
+            System.getenv("PDISP_APP_ID_SUFFIX")?.let { applicationIdSuffix = it }
+        }
         release {
             signingConfig = if (releaseKeystore != null) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
         }

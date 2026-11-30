@@ -64,7 +64,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(permissionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(permissionReceiver, filter)
         logDecoders()
-        handleIntent(intent)
+        if (intent?.hasExtra("bench") == true) runBenchmark(intent!!) else handleIntent(intent)
         setContent { PdispTheme { App() } }
     }
 
@@ -174,6 +174,25 @@ class MainActivity : ComponentActivity() {
     private fun accessoryFrom(intent: Intent): UsbAccessory? =
         if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY, UsbAccessory::class.java)
         else @Suppress("DEPRECATION") intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY)
+
+    /** `am start -n dev.pdisp/.MainActivity --es bench FILE --es codec hevc|h264 --ei width W --ei height H [--ei rate HZ] [--ei seconds S]`: decodes
+     *  FILE (in this app's files directory, `adb push` it there) as fast as the decoder takes it and logs one line of results (tag pdisp), also
+     *  written to bench-result.txt beside it. Only a file name is accepted, so nothing outside the app's directory is read. */
+    private fun runBenchmark(i: Intent) {
+        val dir = getExternalFilesDir(null) ?: return
+        val file = java.io.File(dir, java.io.File(i.getStringExtra("bench") ?: return).name)
+        val codec = if (i.getStringExtra("codec") == "h264") 4 else 1
+        val w = i.getIntExtra("width", 2304); val h = i.getIntExtra("height", 1440)
+        val rate = i.getIntExtra("rate", 100); val secs = i.getIntExtra("seconds", 10)
+        Thread {
+            val tex = android.graphics.SurfaceTexture(false)
+            val surface = android.view.Surface(tex)
+            val line = PdispNative.nativeBenchDecode(file.path, codec, w, h, rate, secs, surface)
+            surface.release(); tex.release()
+            Log.i("pdisp", "bench result: $line")
+            java.io.File(dir, "bench-result.txt").writeText(line + "\n")
+        }.start()
+    }
 
     /** Started by plugging in (the PC switched this device to accessory mode), or opened by hand while a cable is already in. */
     private fun handleIntent(intent: Intent?) {

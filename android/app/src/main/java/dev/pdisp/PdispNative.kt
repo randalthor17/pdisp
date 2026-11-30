@@ -41,4 +41,8 @@ object PdispNative {
     external fun nativeInfo(handle: Long): IntArray
     external fun nativeStatus(handle: Long): String
     external fun nativeFinished(handle: Long): Boolean
+
+    /** The decode-only benchmark (bench.c): feeds the recording at `path` (Annex B, one slice per picture) to the decoder for `seconds`
+     *  and returns one line of results, or one starting with "error:". `codec` is PROTO_CODEC_HEVC (1) or PROTO_CODEC_H264 (4). */
+    external fun nativeBenchDecode(path: String, codec: Int, width: Int, height: Int, operatingRate: Int, seconds: Int, surface: Surface): String
 }

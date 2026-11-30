@@ -50,3 +50,9 @@ The secrets are only given to runs of this repository; pull requests from forks 
 (the run's log shows the signer either way: `apksigner verify --print-certs`). Locally, `PDISP_KEYSTORE=... PDISP_KEYSTORE_PASSWORD=... PDISP_KEY_ALIAS=...
 PDISP_KEY_PASSWORD=... android/build.sh assembleRelease` signs the same way; without them the release build uses the local debug key.
 Releases to Google Play would use Play App Signing instead and are not set up.
+
+## Decode benchmark
+For measuring a device's decoder (`docs/quality.md`, "Decoder ceiling"): `tests/bench_decode.sh RECORDING hevc|h264 WIDTH HEIGHT [RATE...]` pushes an Annex B recording (one
+slice per picture) to the app's files directory and starts `MainActivity` with `--es bench FILE --es codec hevc|h264 --ei width W --ei height H [--ei rate HZ] [--ei seconds S]`.
+The app decodes the file in a loop for S seconds (default 10) without showing it, logs one result line (tag `pdisp`) and writes it to `bench-result.txt` beside the recording. Only
+a file name is accepted, so nothing outside the app's own directory is read.

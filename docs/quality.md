@@ -197,3 +197,31 @@ the service, over Wi-Fi, with full motion (`pdisp-pattern -a` on the virtual out
 
 Open: about 10% of the pictures of a 90 Hz source are not delivered (77 to 83 of 90 fps; the daemon counts them as skipped). That is the PC's own pipeline (capture, upload, encode about 7 ms a picture on this GPU)
 or the receive side; the per-stage timing at 90 Hz is the next measurement. Moving the mouse produces updates at the full 90 a second, and was the user's way of making the old build drop.
+
+## Decoder ceiling (decode-only benchmark, Galaxy Tab S9 FE, 2026-11-30)
+
+`tests/bench_decode.sh` feeds a recorded stream to the phone's hardware decoder as fast as it takes it (`android/app/src/main/cpp/bench.c`: no
+network, no pacing, pictures released without rendering) and prints pictures per second, megapixels per second and the time from queueing a picture
+to its output. The app is told what to do by `am start ... --es bench FILE` (`docs/app.md`); a build made with `PDISP_APP_ID_SUFFIX=.test`
+installs beside the release app. Stop `pdispd` and the real app first: the decoder is a limited resource (a second decoder is refused with
+status 1100, insufficient resources), and the daemon's USB mode switches an attached phone to accessory mode, which drops adb.
+
+2304x1440, 10 s per run, every number a single run:
+
+| recording | codec | operating rate | pictures/s | MP/s | queue to output ms (p50 / p99) |
+|---|---|---|---|---|---|
+| real content, about 40 KB a picture | HEVC | none / 90 / 100 | 343 / 341 / 342 | 1136 / 1132 / 1134 | 13.2 / 17.3 |
+| real content, about 40 KB a picture | H.264 | none | 316 | 1047 | 13.8 / 19.1 |
+| real content, about 40 KB a picture | H.264 | 90 | 295 | 980 | 14.3 / 31.6 |
+| real content, about 40 KB a picture | H.264 | 100 | 211 | 701 | 20.6 / 37.0 |
+| synthetic scroll (`enc_synth -m`), about 12 KB a picture | HEVC | none / 90 / 100 | 278 / 278 / 277 | 921 / 921 / 920 | 15.4 / 24 |
+| synthetic scroll, about 3 KB a picture | H.264 | none / 90 / 100 | 187 / 205 / 205 | 622 / 679 / 679 | 21.4 / 23 |
+
+- **Operating rates 110 and 120 are refused** by this decoder (the run falls back to no rate), 90 and 100 are accepted: the same as the session's
+  ladder found earlier.
+- **The decoder is not what limits 90 or 120 Hz here.** A stream at 100 Hz needs about 330 MP/s; the decoder delivers about 1100 MP/s of HEVC
+  and about 1000 of H.264 on real content, three times as much. The limit is therefore somewhere else: presenting pictures on the display
+  (`releaseOutputBufferAtTime` and the panel's refresh mode), the network, or the PC. Step 2 and the later steps start there.
+- H.264 with operating rate 100 was slower than with none (211 against 316 pictures/s) in this one run; not repeated, and HEVC does not show it.
+- Caveats: one device, one run each, content that is easier than the worst case (a full-screen change at a high bitrate decodes slower), and
+  nothing here includes drawing the pictures. The Pixel 8a has not been measured (not connected).
