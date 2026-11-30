@@ -30,6 +30,7 @@ struct vs_frame {
 	struct vtx_frame vf;
 	uint8_t *data;
 	uint64_t first_send_us;
+	uint64_t submit_us;	  /* when the frame was handed to the sender */
 	uint8_t next_repair[255]; /* next unused parity index per block */
 	uint64_t last_repair_us[255];
 	unsigned repair_budget; /* shards still allowed as repairs for this frame */
@@ -196,6 +197,7 @@ int vsend_submit(struct vsend *vs, uint32_t frame_id, uint32_t ref_frame_id, uin
 	free(f->data);
 	memset(f, 0, sizeof *f);
 	f->used = true;
+	f->submit_us = now_us ? now_us : 1;
 	f->id = frame_id;
 	f->ref = ref_frame_id;
 	f->vf = vf;
@@ -226,6 +228,14 @@ int vsend_submit(struct vsend *vs, uint32_t frame_id, uint32_t ref_frame_id, uin
 
 int vsend_next_packet(struct vsend *vs, uint64_t now_us, uint8_t *out, size_t cap)
 {
+	{ /* the state of the pacer, for the daemon's log: how far ahead the next send time is, and how many packets wait */
+		if (vs->next_send_us > now_us && vs->next_send_us - now_us > vs->st.pace_debt_max_us)
+			vs->st.pace_debt_max_us = vs->next_send_us - now_us;
+		if (vs->normal.count > vs->st.q_normal_max)
+			vs->st.q_normal_max = vs->normal.count;
+		if (vs->repair.count > vs->st.q_repair_max)
+			vs->st.q_repair_max = vs->repair.count;
+	}
 	if (now_us < vs->next_send_us)
 		return 0;
 	struct vs_job j;
@@ -243,8 +253,17 @@ int vsend_next_packet(struct vsend *vs, uint64_t now_us, uint8_t *out, size_t ca
 		if (n < 0)
 			continue;
 		vs->seq++;
-		if (!f->first_send_us)
+		if (!f->first_send_us) {
 			f->first_send_us = now_us ? now_us : 1;
+			if (f->submit_us &&
+			    now_us > f->submit_us) { /* how long the first packet waited for the pacer */
+				uint64_t w = now_us - f->submit_us;
+				vs->st.pace_wait_sum_us += w;
+				vs->st.pace_wait_n++;
+				if (w > vs->st.pace_wait_max_us)
+					vs->st.pace_wait_max_us = w;
+			}
+		}
 		vs->last_video_us = now_us;
 		vs->st.packets++;
 		vs->st.bytes += (uint64_t)n;
@@ -600,4 +619,6 @@ int vsend_on_packet(struct vsend *vs, const uint8_t *pkt, size_t len, uint64_t n
 void vsend_reset_report(struct vsend *vs)
 {
 	vs->st.fb_queue_max_us = vs->st.fb_decode_max_x10 = vs->st.fb_recv_kbps_min = 0;
+	vs->st.pace_wait_sum_us = vs->st.pace_wait_n = vs->st.pace_wait_max_us = 0;
+	vs->st.pace_debt_max_us = vs->st.q_normal_max = vs->st.q_repair_max = 0;
 }

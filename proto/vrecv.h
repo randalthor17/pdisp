@@ -30,6 +30,10 @@ struct vrecv_frame {
 	uint8_t vflags;
 	const uint8_t *data; /* valid only during the decode callback */
 	size_t size;
+	uint32_t first_send_us; /* the sender's stamp (low 32 bits of its microsecond clock) in the first packet of the
+				   frame */
+	uint64_t first_seen_us,
+		complete_us; /* this side's clock: when that packet arrived, and when the frame was complete */
 };
 
 #define VRECV_DECODE_BUSY 1

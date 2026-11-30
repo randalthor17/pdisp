@@ -145,6 +145,7 @@ struct vrx_slot {
 	bool used, complete;
 	uint32_t frame_id, ref_frame_id, frame_bytes;
 	uint64_t capture_us, first_seen_us, last_packet_us;
+	uint32_t first_send_us; /* the sender's stamp in the first packet seen */
 	uint8_t epoch, vflags, block_count;
 	struct vrx_block *blocks;
 };
@@ -310,6 +311,7 @@ int vrx_push(struct vrx *rx, const uint8_t *pkt, size_t len, uint64_t now_us, st
 		slot->vflags = vh.vflags;
 		slot->block_count = vh.block_count;
 		slot->first_seen_us = now_us;
+		slot->first_send_us = vh.send_us;
 		slot->last_packet_us = now_us;
 	} else if (slot->ref_frame_id != vh.ref_frame_id || slot->capture_us != vh.capture_us ||
 		   slot->frame_bytes != vh.frame_bytes || slot->block_count != vh.block_count ||
@@ -390,6 +392,9 @@ int vrx_push(struct vrx *rx, const uint8_t *pkt, size_t len, uint64_t now_us, st
 	out->vflags = slot->vflags;
 	out->data = rx->out;
 	out->size = slot->frame_bytes;
+	out->first_send_us = slot->first_send_us;
+	out->first_seen_us = slot->first_seen_us;
+	out->complete_us = now_us;
 
 	/* keep the slot so late and duplicate packets of this frame are recognised, but drop the buffered shards */
 	for (unsigned i = 0; i < slot->block_count; i++)

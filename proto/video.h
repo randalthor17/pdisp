@@ -72,6 +72,9 @@ struct vrx_frame {
 	uint8_t epoch, vflags;
 	const uint8_t *data; /* valid until the next vrx_push() or vrx_destroy() */
 	size_t size;
+	uint32_t first_send_us; /* the sender's clock (low 32 bits of microseconds) in the first packet that arrived */
+	uint64_t first_seen_us,
+		complete_us; /* this side's clock: when that packet arrived, and when the frame was complete */
 };
 
 struct vrx_stats {

@@ -112,6 +112,9 @@ struct daemon {
 		pongs;
 	double encode_ms_sum, encode_ms_max;
 	size_t iv_max_size; /* the largest picture of this report interval, in bytes */
+	uint64_t iv_loop_max_us, iv_pass_start_us; /* the longest pass of the session loop this interval (poll included) */
+	uint64_t iv_cap_enc_sum_us,
+		iv_cap_enc_max_us; /* from the start of the grab to the end of the encode, per picture, this interval */
 	double iv_up, iv_conv, iv_enc,
 		iv_max; /* this report interval: summed upload, convert and encode ms, slowest frame */
 	unsigned iv_n;

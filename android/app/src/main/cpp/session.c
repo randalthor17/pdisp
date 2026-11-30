@@ -42,6 +42,24 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
+/* the codec calls, timed: 0 dequeueInputBuffer, 1 queueInputBuffer, 2 dequeueOutputBuffer, 3
+ * releaseOutputBuffer(AtTime), 4 copying the frame into the input buffer */
+#define CALL(kind, expr)                                                                                               \
+	({                                                                                                             \
+		uint64_t _t0 = net_now_us();                                                                           \
+		__typeof__(expr) _r = (expr);                                                                          \
+		uint64_t _d = net_now_us() - _t0;                                                                      \
+		s->call_us[kind] += _d;                                                                                \
+		s->call_n[kind]++;                                                                                     \
+		if (_d > s->call_max[kind])                                                                            \
+			s->call_max[kind] = _d;                                                                        \
+		_r;                                                                                                    \
+	})
+
+#define FQ_SLOTS                                                                                                       \
+	16 /* frames that may wait for the decoder thread (the receiver keeps more of them itself, see                 \
+	      VRECV_DECODE_BUSY) */
+
 struct session {
 	pthread_t thread;
 	atomic_bool stop, finished;
@@ -77,6 +95,34 @@ struct session {
 	pthread_mutex_t status_mu;
 	char status[256];
 
+	/* The codec is used by the decoder thread (feeding it, draining its output) and rebuilt by the session thread
+	 * on a reconfiguration, under codec_rw (shared for the two codec threads, exclusive for open_codec). The
+	 * session thread never waits on the codec otherwise: it only copies a complete frame into the queue below. */
+	pthread_rwlock_t
+		codec_rw; /* both codec threads hold it (shared) while they work; open_codec holds it exclusively */
+	atomic_bool codec_swapping; /* set while open_codec waits for the lock, so that the threads let it in */
+	pthread_t out_thread;
+	bool out_thread_started;
+	uint64_t out_iter_max_us;
+	pthread_t dec_thread;
+	bool dec_thread_started;
+	atomic_bool dec_stop;
+	pthread_mutex_t fq_mu; /* guards the queue of frames waiting for the decoder thread */
+	pthread_cond_t fq_cv;
+	struct qframe {
+		uint8_t *data; /* malloc'd: owned by whoever takes the frame out of the queue */
+		size_t size;
+		uint64_t capture_us;
+		bool idr;
+	} fq[FQ_SLOTS];
+	unsigned fq_head, fq_count;
+	atomic_bool feed_error; /* the decoder thread could not feed a frame: the session thread asks the PC for a
+				   keyframe */
+	bool flush_to_idr;	/* decoder thread only: after a feed error, drop frames until a keyframe */
+	unsigned fq_max_depth;	/* decoder thread statistics for the periodic report: deepest queue, longest iteration,
+				   longest feed */
+	uint64_t dec_iter_max_us, feed_max_us;
+	uint64_t call_us[5], call_n[5], call_max[5]; /* per kind of codec call: total time, count, longest (see CALL) */
 	AMediaCodec *codec;
 	atomic_bool decoder_failed;
 	uint64_t decoded, rendered, input_refused, dropped_in_drain;
@@ -111,6 +157,10 @@ struct session {
 				offered it again later) */
 	uint32_t arrivals_us[1024];
 	unsigned n_arrivals;
+	/* where a frame's time goes before the decoder, per frame (clocks synchronised with the PC): the PC from
+	 * capture to its first packet being sent, that packet's way to the phone, and the rest of the frame arriving */
+	uint32_t bd_pc_us[1024], bd_transit_us[1024], bd_assemble_us[1024];
+	unsigned n_bd;
 	/* where the delay is: how long each datagram waited in the kernel's socket buffer before the receive loop read
 	 * it (kernel receive timestamps), and how long one pass of the loop took. A large wait means this app was busy;
 	 * a small wait with late frames means they were late before they reached the phone. */
@@ -118,15 +168,6 @@ struct session {
 	unsigned n_sockwait;
 	uint64_t work_max_us;
 	unsigned work_over20, work_over50, loops;
-	uint64_t pass_decode_us,
-		pass_drain_us; /* time spent in decode_cb and in drain_output during the current pass of the loop */
-	unsigned pass_decode_calls;
-	uint64_t worst_decode_us, worst_drain_us; /* the same for the slowest pass of this report interval */
-	unsigned worst_decode_calls;
-	/* inside decode_cb: asking for an input buffer, copying the frame in, queueing it, and how often the decoder
-	 * was busy; this pass and the slowest one */
-	uint64_t pass_deq_us, pass_copy_us, pass_queue_us, worst_deq_us, worst_copy_us, worst_queue_us;
-	unsigned pass_busy, worst_busy;
 	/* where one pass of the loop spends its time: receive loop, control socket, drain_output, vrecv_tick, the sends
 	 * before the feedback, the feedback send, the rest; and the longest single sendto */
 	uint64_t sec_us[7], worst_sec_us[7], last_lap_us, pass_send_max_us, worst_send_max_us;
@@ -136,24 +177,45 @@ struct session {
 #define SO_TIMESTAMPNS 35
 #endif
 
+/* Media calls (dequeue, queue, release) are IPC to the codec service, and right after the tablet has been idle each one
+ * cost about 5 ms where 0.3 ms is normal: a clump of 17 to 39 frames then took 100 to 190 ms in one pass, and the
+ * frames behind it timed out. The receive thread asks the system for what a thread with a deadline gets: a higher
+ * priority, and a performance hint session (Android 13 and newer, looked up at run time) that tells the scheduler to
+ * give it a fast core and clock. */
+typedef void *(*perf_mgr_fn)(void);
+typedef void *(*perf_create_fn)(void *, const int32_t *, size_t, int64_t);
+typedef int (*perf_report_fn)(void *, int64_t);
+
+static void boost_thread(void **session, void **report)
+{
+	pid_t tid = (pid_t)syscall(SYS_gettid);
+	if (setpriority(PRIO_PROCESS, (id_t)tid, -8) == 0)
+		LOGI("thread priority raised (nice -8)");
+	else
+		LOGI("thread priority not raised: %s", strerror(errno));
+	perf_mgr_fn get_mgr = (perf_mgr_fn)dlsym(RTLD_DEFAULT, "APerformanceHint_getManager");
+	perf_create_fn create = (perf_create_fn)dlsym(RTLD_DEFAULT, "APerformanceHint_createSession");
+	*report = (void *)dlsym(RTLD_DEFAULT, "APerformanceHint_reportActualWorkDuration");
+	void *mgr = get_mgr ? get_mgr() : NULL;
+	if (mgr && create && *report) {
+		int32_t ids[1] = {(int32_t)tid};
+		*session = create(mgr, ids, 1,
+				  6000000); /* a pass of the loop should take well under a frame (11 ms at 90 Hz) */
+	}
+	LOGI("performance hint session: %s", *session ? "created" : "not available");
+}
+
 static int cmp_u32(const void *a, const void *b)
 {
 	uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
 	return x < y ? -1 : x > y;
 }
 
-static void report_cadence(struct session *s)
+/* What the session thread knows, reported every 5 s: how the frames arrived, how long datagrams waited in the socket
+ * buffer, and where its own loop spends its time. (The decoder thread reports the numbers it owns in report_decoder.)
+ */
+static void report_receive(struct session *s)
 {
-	if (s->n_intervals < 10)
-		return;
-	qsort(s->intervals_us, s->n_intervals, sizeof s->intervals_us[0], cmp_u32);
-	unsigned n = s->n_intervals;
-	LOGI("CADENCE n=%u interval_ms p50=%.1f p95=%.1f p99=%.1f max=%.1f  over25=%lu over40=%lu over70=%lu  "
-	     "dropped_in_drain=%llu refused=%llu busy=%llu",
-	     n, s->intervals_us[n / 2] / 1000.0, s->intervals_us[n * 95 / 100] / 1000.0,
-	     s->intervals_us[n * 99 / 100] / 1000.0, s->intervals_us[n - 1] / 1000.0, s->over25, s->over40, s->over70,
-	     (unsigned long long)s->dropped_in_drain, (unsigned long long)s->input_refused,
-	     (unsigned long long)s->input_busy);
 	if (s->n_arrivals >= 10) {
 		qsort(s->arrivals_us, s->n_arrivals, sizeof s->arrivals_us[0], cmp_u32);
 		unsigned m = s->n_arrivals;
@@ -161,28 +223,58 @@ static void report_cadence(struct session *s)
 		     s->arrivals_us[m * 95 / 100] / 1000.0, s->arrivals_us[m * 99 / 100] / 1000.0,
 		     s->arrivals_us[m - 1] / 1000.0);
 	}
+	if (s->n_bd >= 10) {
+		qsort(s->bd_pc_us, s->n_bd, sizeof s->bd_pc_us[0], cmp_u32);
+		qsort(s->bd_transit_us, s->n_bd, sizeof s->bd_transit_us[0], cmp_u32);
+		qsort(s->bd_assemble_us, s->n_bd, sizeof s->bd_assemble_us[0], cmp_u32);
+		unsigned m = s->n_bd;
+		LOGI("DELAY n=%u ms p50/p95/max: PC capture to first packet sent %.1f/%.1f/%.1f, first packet to the "
+		     "phone %.1f/%.1f/%.1f, rest of the frame "
+		     "arriving %.1f/%.1f/%.1f",
+		     m, s->bd_pc_us[m / 2] / 1000.0, s->bd_pc_us[m * 95 / 100] / 1000.0, s->bd_pc_us[m - 1] / 1000.0,
+		     s->bd_transit_us[m / 2] / 1000.0, s->bd_transit_us[m * 95 / 100] / 1000.0,
+		     s->bd_transit_us[m - 1] / 1000.0, s->bd_assemble_us[m / 2] / 1000.0,
+		     s->bd_assemble_us[m * 95 / 100] / 1000.0, s->bd_assemble_us[m - 1] / 1000.0);
+	}
 	if (s->n_sockwait >= 10) {
 		qsort(s->sockwait_us, s->n_sockwait, sizeof s->sockwait_us[0], cmp_u32);
 		unsigned m = s->n_sockwait;
-		LOGI("SOCKWAIT n=%u ms_in_socket_buffer p50=%.1f p95=%.1f p99=%.1f max=%.1f  loop: %u passes, longest "
-		     "%.1f ms, over20=%u over50=%u",
-		     m, s->sockwait_us[m / 2] / 1000.0, s->sockwait_us[m * 95 / 100] / 1000.0,
-		     s->sockwait_us[m * 99 / 100] / 1000.0, s->sockwait_us[m - 1] / 1000.0, s->loops,
-		     s->work_max_us / 1000.0, s->work_over20, s->work_over50);
+		LOGI("SOCKWAIT n=%u ms_in_socket_buffer p50=%.1f p95=%.1f p99=%.1f max=%.1f", m,
+		     s->sockwait_us[m / 2] / 1000.0, s->sockwait_us[m * 95 / 100] / 1000.0,
+		     s->sockwait_us[m * 99 / 100] / 1000.0, s->sockwait_us[m - 1] / 1000.0);
 	}
 	if (s->loops > 10) { /* also over USB, where there are no kernel timestamps */
-		LOGI("SLOWEST PASS %.1f ms: %.1f ms in decode_cb (%u frames; includes the draining it does while "
-		     "waiting for an input buffer), %.1f ms in drain_output",
-		     s->work_max_us / 1000.0, s->worst_decode_us / 1000.0, s->worst_decode_calls,
-		     s->worst_drain_us / 1000.0);
-		LOGI("  decode_cb split: asking for a buffer %.1f ms, copying in %.1f ms, queueing %.1f ms, busy %u "
-		     "times",
-		     s->worst_deq_us / 1000.0, s->worst_copy_us / 1000.0, s->worst_queue_us / 1000.0, s->worst_busy);
-		LOGI("  where: receive loop %.1f ms, control socket %.1f, drain_output %.1f, vrecv_tick %.1f, sends "
-		     "%.1f, feedback send %.1f, rest %.1f; longest single sendto %.1f ms",
-		     s->worst_sec_us[0] / 1000.0, s->worst_sec_us[1] / 1000.0, s->worst_sec_us[2] / 1000.0,
-		     s->worst_sec_us[3] / 1000.0, s->worst_sec_us[4] / 1000.0, s->worst_sec_us[5] / 1000.0,
-		     s->worst_sec_us[6] / 1000.0, s->worst_send_max_us / 1000.0);
+		LOGI("RECEIVE LOOP %u passes, longest %.1f ms, over20=%u over50=%u, frames deferred as busy %llu",
+		     s->loops, s->work_max_us / 1000.0, s->work_over20, s->work_over50,
+		     (unsigned long long)s->input_busy);
+		LOGI("  slowest pass: receive loop %.1f ms, control socket %.1f, vrecv_tick %.1f, sends %.1f, feedback "
+		     "send %.1f, "
+		     "rest %.1f; longest single sendto %.1f ms",
+		     s->worst_sec_us[0] / 1000.0, s->worst_sec_us[1] / 1000.0, s->worst_sec_us[3] / 1000.0,
+		     s->worst_sec_us[4] / 1000.0, s->worst_sec_us[5] / 1000.0, s->worst_sec_us[6] / 1000.0,
+		     s->worst_send_max_us / 1000.0);
+	}
+	s->n_arrivals = 0;
+	s->n_bd = 0;
+	s->n_sockwait = 0;
+	s->work_max_us = 0;
+	memset(s->worst_sec_us, 0, sizeof s->worst_sec_us);
+	s->worst_send_max_us = 0;
+	s->work_over20 = s->work_over50 = s->loops = 0;
+}
+
+/* What the decoder thread owns, reported by it every 5 s: the presentation cadence, the decode latency, the end-to-end
+ * latency, and its own queue and timing. */
+static void report_decoder(struct session *s)
+{
+	if (s->n_intervals >= 10) {
+		qsort(s->intervals_us, s->n_intervals, sizeof s->intervals_us[0], cmp_u32);
+		unsigned n = s->n_intervals;
+		LOGI("CADENCE n=%u interval_ms p50=%.1f p95=%.1f p99=%.1f max=%.1f  over25=%lu over40=%lu over70=%lu  "
+		     "dropped_in_drain=%llu refused=%llu",
+		     n, s->intervals_us[n / 2] / 1000.0, s->intervals_us[n * 95 / 100] / 1000.0,
+		     s->intervals_us[n * 99 / 100] / 1000.0, s->intervals_us[n - 1] / 1000.0, s->over25, s->over40,
+		     s->over70, (unsigned long long)s->dropped_in_drain, (unsigned long long)s->input_refused);
 	}
 	if (s->n_dec >= 10) {
 		qsort(s->dec_us, s->n_dec, sizeof s->dec_us[0], cmp_u32);
@@ -201,20 +293,33 @@ static void report_cadence(struct session *s)
 		     s->lat_present_us[m * 95 / 100] / 1000.0, s->lat_present_us[m * 99 / 100] / 1000.0,
 		     s->lat_present_us[m - 1] / 1000.0, s->sync_rtt_us / 1000.0);
 	}
+	LOGI("DECODER OUTPUT longest pass %.1f ms; dequeueOutput avg/max %.2f/%.1f ms (%llu), release avg/max "
+	     "%.2f/%.1f ms (%llu)",
+	     s->out_iter_max_us / 1000.0, s->call_n[2] ? s->call_us[2] / 1000.0 / (double)s->call_n[2] : 0.0,
+	     s->call_max[2] / 1000.0, (unsigned long long)s->call_n[2],
+	     s->call_n[3] ? s->call_us[3] / 1000.0 / (double)s->call_n[3] : 0.0, s->call_max[3] / 1000.0,
+	     (unsigned long long)s->call_n[3]);
+	s->call_us[2] = s->call_us[3] = s->call_n[2] = s->call_n[3] = s->call_max[2] = s->call_max[3] = 0;
+	s->out_iter_max_us = 0;
 	s->n_lat = 0;
 	s->n_dec = 0;
-	s->n_arrivals = 0;
 	s->n_intervals = 0;
-	s->n_sockwait = 0;
-	s->work_max_us = 0;
-	s->worst_decode_us = s->worst_drain_us = 0;
-	s->worst_decode_calls = 0;
-	s->worst_deq_us = s->worst_copy_us = s->worst_queue_us = 0;
-	s->worst_busy = 0;
-	memset(s->worst_sec_us, 0, sizeof s->worst_sec_us);
-	s->worst_send_max_us = 0;
-	s->work_over20 = s->work_over50 = s->loops = 0;
 	s->over25 = s->over40 = s->over70 = 0;
+}
+
+/* What the feeding thread owns, reported by it every 5 s: the queue, and the cost of its codec calls. */
+static void report_feeder(struct session *s)
+{
+	LOGI("DECODER FEED queue depth max %u of %d, longest feed (a wait for a buffer included) %.1f ms; dequeueInput "
+	     "avg/max %.2f/%.1f ms, queueInput "
+	     "%.2f/%.1f ms (%llu frames)",
+	     s->fq_max_depth, FQ_SLOTS, s->feed_max_us / 1000.0,
+	     s->call_n[0] ? s->call_us[0] / 1000.0 / (double)s->call_n[0] : 0.0, s->call_max[0] / 1000.0,
+	     s->call_n[1] ? s->call_us[1] / 1000.0 / (double)s->call_n[1] : 0.0, s->call_max[1] / 1000.0,
+	     (unsigned long long)s->call_n[1]);
+	s->call_us[0] = s->call_us[1] = s->call_n[0] = s->call_n[1] = s->call_max[0] = s->call_max[1] = 0;
+	s->fq_max_depth = 0;
+	s->feed_max_us = 0;
 }
 
 enum { STAGE_CONNECTING, STAGE_USB_WAIT, STAGE_SECURING, STAGE_MONITOR, STAGE_PAIRING, STAGE_VIDEO, STAGE_STREAMING };
@@ -236,13 +341,15 @@ static bool session_stopped(void *u)
 	return atomic_load(&((struct session *)u)->stop);
 }
 
+static void frameq_clear(struct session *s);
+
 static void close_codec(struct session *s)
 {
-	if (!s->codec)
-		return;
-	AMediaCodec_stop(s->codec);
-	AMediaCodec_delete(s->codec);
-	s->codec = NULL;
+	if (s->codec) {
+		AMediaCodec_stop(s->codec);
+		AMediaCodec_delete(s->codec);
+		s->codec = NULL;
+	}
 }
 
 static const char *mime_of(int codec)
@@ -306,7 +413,7 @@ static int try_codec(struct session *s, const struct proto_stream_params *p, int
 	return 0;
 }
 
-static int open_codec(struct session *s, const struct proto_stream_params *p)
+static int open_codec_locked(struct session *s, const struct proto_stream_params *p)
 {
 	close_codec(s);
 	/* The operating rate tells the decoder how fast to clock itself, and it matters a great deal: a 1440x2304
@@ -353,7 +460,21 @@ static int open_codec(struct session *s, const struct proto_stream_params *p)
 	return 0;
 }
 
-static void drain_output(struct session *s);
+/* (Re)builds the decoder, under the codec lock so the decoder thread is not using the old one, and forgets the frames
+ * that were waiting for it. */
+static int open_codec(struct session *s, const struct proto_stream_params *p)
+{
+	atomic_store(&s->codec_swapping, true); /* the codec threads finish what they are doing and wait */
+	pthread_rwlock_wrlock(&s->codec_rw);
+	int rc = open_codec_locked(s, p);
+	frameq_clear(s);
+	s->flush_to_idr = false;
+	pthread_rwlock_unlock(&s->codec_rw);
+	atomic_store(&s->codec_swapping, false);
+	return rc;
+}
+
+static void drain_output(struct session *s, int first_timeout_us);
 
 static void lap(struct session *s, int section)
 {
@@ -398,13 +519,31 @@ static void probe_codec_limits(struct session *s)
 
 /* vrecv's decode callback: copy the access unit into a free codec input buffer. Non-zero means the decoder could not
  * take it, which makes the receiver ask for an IDR. */
-static int decode_cb_inner(const struct vrecv_frame *f, void *user)
+/* Complete frames wait in a small queue for the decoder thread. */
+static void frameq_clear(struct session *s)
+{
+	pthread_mutex_lock(&s->fq_mu);
+	while (s->fq_count) {
+		free(s->fq[s->fq_head].data);
+		s->fq[s->fq_head].data = NULL;
+		s->fq_head = (s->fq_head + 1) % FQ_SLOTS;
+		s->fq_count--;
+	}
+	pthread_mutex_unlock(&s->fq_mu);
+}
+
+/* vrecv's decode callback, on the session thread: copy the complete frame into the queue for the decoder thread and
+ * return at once. It must never wait. The thread that calls it also receives packets and sends the feedback, and every
+ * call into the codec is IPC that costs milliseconds (about 5 ms a frame right after the tablet has been idle, 36
+ * frames of it in one pass held the thread for 180 ms, and the frames behind it timed out). VRECV_DECODE_BUSY when the
+ * queue is full: the receiver keeps the frame and offers it again. */
+static int decode_cb(const struct vrecv_frame *f, void *user)
 {
 	struct session *s = user;
 	if (!s->codec || atomic_load(&s->decoder_failed))
 		return -1;
 	if (f->frame_id != s->last_offered_id ||
-	    !s->last_arrival_us) { /* a frame offered again because the decoder was busy is not a new arrival */
+	    !s->last_arrival_us) { /* a frame offered again because the queue was full is not a new arrival */
 		s->last_offered_id = f->frame_id;
 		uint64_t t = net_now_us();
 		if (s->last_arrival_us && s->n_arrivals < 1024) {
@@ -412,54 +551,41 @@ static int decode_cb_inner(const struct vrecv_frame *f, void *user)
 			s->arrivals_us[s->n_arrivals++] = (uint32_t)(d > 4000000 ? 4000000 : d);
 		}
 		s->last_arrival_us = t;
+		if (atomic_load(&s->have_offset) && s->n_bd < 1024 && f->first_send_us) {
+			int64_t off = atomic_load(&s->offset_us);
+			int32_t pc = (int32_t)((uint32_t)f->first_send_us - (uint32_t)f->capture_us);
+			int32_t tr = (int32_t)((uint32_t)(f->first_seen_us + (uint64_t)off) - f->first_send_us);
+			int32_t as = (int32_t)(f->complete_us - f->first_seen_us);
+			unsigned k = s->n_bd++;
+			s->bd_pc_us[k] = pc < 0 ? 0 : pc > 4000000 ? 4000000 : (uint32_t)pc;
+			s->bd_transit_us[k] = tr < 0 ? 0 : tr > 4000000 ? 4000000 : (uint32_t)tr;
+			s->bd_assemble_us[k] = as < 0 ? 0 : as > 4000000 ? 4000000 : (uint32_t)as;
+		}
 	}
-	/* A hardware decoder has only a few input buffers. Waiting for one here blocked this thread (the one that
-	 * receives packets and sends the feedback) for about 5 ms a frame: a clump of 36 frames held it for 180 ms, the
-	 * frames behind it aged past the give-up time and counted as lost, and the PC answered with keyframes. So do
-	 * not wait: free what the decoder has finished (which is what frees buffers) and, if there is still none, say
-	 * busy. The receiver keeps the frame, in order, and offers it again on its next tick. */
-	uint64_t ta = net_now_us();
-	ssize_t idx = AMediaCodec_dequeueInputBuffer(s->codec, 0);
-	s->pass_deq_us += net_now_us() - ta;
-	if (idx < 0) {
-		drain_output(s);
-		ta = net_now_us();
-		idx = AMediaCodec_dequeueInputBuffer(s->codec, 0);
-		s->pass_deq_us += net_now_us() - ta;
-	}
-	if (idx < 0) {
+	if (__atomic_load_n(&s->fq_count, __ATOMIC_RELAXED) >= FQ_SLOTS) {
 		s->input_busy++;
-		s->pass_busy++;
 		return VRECV_DECODE_BUSY;
 	}
-	ta = net_now_us();
-	size_t cap = 0;
-	uint8_t *buf = AMediaCodec_getInputBuffer(s->codec, (size_t)idx, &cap);
-	if (!buf || cap < f->size) {
-		AMediaCodec_queueInputBuffer(s->codec, (size_t)idx, 0, 0, 0, 0);
+	uint8_t *copy = malloc(f->size ? f->size : 1);
+	if (!copy)
 		return -1;
+	memcpy(copy, f->data, f->size);
+	pthread_mutex_lock(&s->fq_mu);
+	if (s->fq_count >= FQ_SLOTS) {
+		pthread_mutex_unlock(&s->fq_mu);
+		free(copy);
+		s->input_busy++;
+		return VRECV_DECODE_BUSY;
 	}
-	memcpy(buf, f->data, f->size);
-	uint64_t tb = net_now_us();
-	s->pass_copy_us += tb - ta;
-	if (AMediaCodec_queueInputBuffer(s->codec, (size_t)idx, 0, f->size, f->capture_us, 0) != AMEDIA_OK)
-		return -1;
-	s->pass_queue_us += net_now_us() - tb;
-	s->in_pts[s->decoded % 64] = f->capture_us;
-	s->in_time_us[s->decoded % 64] = net_now_us();
-	s->decoded++;
+	struct qframe *q = &s->fq[(s->fq_head + s->fq_count) % FQ_SLOTS];
+	q->data = copy;
+	q->size = f->size;
+	q->capture_us = f->capture_us;
+	q->idr = f->ref_frame_id == PROTO_NO_REF;
+	s->fq_count++;
+	pthread_cond_signal(&s->fq_cv);
+	pthread_mutex_unlock(&s->fq_mu);
 	return 0;
-}
-
-static int decode_cb(const struct vrecv_frame *f, void *user)
-{
-	struct session *s = user;
-	uint64_t t0 = net_now_us();
-	int rc = decode_cb_inner(f, user);
-	s->pass_decode_us +=
-		net_now_us() - t0; /* includes the drain_output calls made while waiting for an input buffer */
-	s->pass_decode_calls++;
-	return rc;
 }
 
 /* Presents decoded pictures on a regular grid of display times. A picture that is ready is not shown "now" (the display
@@ -474,7 +600,9 @@ static uint64_t mono_ns(void)
 	return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
 }
 
-static void drain_output_inner(struct session *s)
+/* Takes the pictures the codec has finished and presents them. The first call waits up to `first_timeout_us` for one.
+ */
+static void drain_output(struct session *s, int first_timeout_us)
 {
 	if (!s->codec)
 		return;
@@ -482,7 +610,8 @@ static void drain_output_inner(struct session *s)
 	uint64_t drain_now_us = net_now_us(), since_drain_us = s->last_drain_us ? drain_now_us - s->last_drain_us : 0;
 	s->last_drain_us = drain_now_us;
 	for (int guard = 0; guard < 16; guard++) {
-		ssize_t idx = AMediaCodec_dequeueOutputBuffer(s->codec, &info, 0);
+		ssize_t idx =
+			CALL(2, AMediaCodec_dequeueOutputBuffer(s->codec, &info, guard == 0 ? first_timeout_us : 0));
 		if (idx == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED || idx == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED)
 			continue;
 		if (idx == AMEDIACODEC_INFO_TRY_AGAIN_LATER)
@@ -516,11 +645,11 @@ static void drain_output_inner(struct session *s)
 		uint64_t slot = s->next_slot_ns > now ? s->next_slot_ns : now;
 		if (slot > now + step + step / 2) { /* more than one frame behind: skip this picture so the grid catches
 						       up (latency over smoothness) */
-			AMediaCodec_releaseOutputBuffer(s->codec, (size_t)idx, false);
+			CALL(3, AMediaCodec_releaseOutputBuffer(s->codec, (size_t)idx, false));
 			s->dropped_in_drain++;
 			continue;
 		}
-		AMediaCodec_releaseOutputBufferAtTime(s->codec, (size_t)idx, (int64_t)slot);
+		CALL(3, AMediaCodec_releaseOutputBufferAtTime(s->codec, (size_t)idx, (int64_t)slot));
 		if (atomic_load(&s->have_offset) && s->n_lat < 1024) {
 			int64_t off = atomic_load(&s->offset_us), cap = info.presentationTimeUs;
 			int64_t ready = (int64_t)net_now_us() + off - cap, vsync = (int64_t)(slot / 1000) + off - cap;
@@ -547,11 +676,148 @@ static void drain_output_inner(struct session *s)
 	}
 }
 
-static void drain_output(struct session *s)
+/* Gives one frame to the codec (codec_rw held shared, feeder thread). 0 when it went in; -1 when the codec would not
+ * take it (the caller asks the PC for a keyframe). */
+static int feed_frame(struct session *s, const struct qframe *q)
 {
-	uint64_t t0 = net_now_us();
-	drain_output_inner(s);
-	s->pass_drain_us += net_now_us() - t0;
+	if (!s->codec || atomic_load(&s->decoder_failed))
+		return -1;
+	/* A hardware decoder has only a few input buffers, and the first frames after start() find it still warming up:
+	 * wait for one, showing finished pictures meanwhile (which is what frees buffers), but not for ever. This
+	 * thread may wait: nothing else needs it. */
+	uint64_t give_up_us = net_now_us() + (s->decoded < 8 ? 500000 : 100000);
+	ssize_t idx = CALL(0, AMediaCodec_dequeueInputBuffer(s->codec, 0));
+	while (idx < 0 && net_now_us() < give_up_us) /* the output thread frees buffers by presenting pictures */
+		idx = CALL(0, AMediaCodec_dequeueInputBuffer(s->codec, 2000));
+	if (idx < 0) {
+		s->input_refused++;
+		return -1;
+	}
+	size_t cap = 0;
+	uint8_t *buf = AMediaCodec_getInputBuffer(s->codec, (size_t)idx, &cap);
+	if (!buf || cap < q->size) {
+		AMediaCodec_queueInputBuffer(s->codec, (size_t)idx, 0, 0, 0, 0);
+		return -1;
+	}
+	CALL(4, memcpy(buf, q->data, q->size));
+	if (CALL(1, AMediaCodec_queueInputBuffer(s->codec, (size_t)idx, 0, q->size, q->capture_us, 0)) != AMEDIA_OK)
+		return -1;
+	{ /* read by the output thread: the time goes last, and is zero while the entry is being written */
+		unsigned k = s->decoded % 64;
+		__atomic_store_n(&s->in_time_us[k], 0, __ATOMIC_RELEASE);
+		s->in_pts[k] = q->capture_us;
+		__atomic_store_n(&s->in_time_us[k], net_now_us(), __ATOMIC_RELEASE);
+	}
+	__atomic_add_fetch(&s->decoded, 1, __ATOMIC_RELAXED);
+	return 0;
+}
+
+/* Waits while a reconfiguration is rebuilding the codec, then takes the shared lock. */
+static void codec_enter(struct session *s)
+{
+	while (atomic_load(&s->codec_swapping) && !atomic_load(&s->dec_stop))
+		usleep(500);
+	pthread_rwlock_rdlock(&s->codec_rw);
+}
+
+/* One of the two threads that talk to the codec: takes frames from the queue and feeds them. (The other presents the
+ * pictures.) Each codec call is IPC that costs 0.6 to 3 ms, about 6 ms a frame in all, which is over half of one thread
+ * at 90 pictures a second and more than all of it in a burst; on two threads the input side and the output side
+ * overlap. The session thread receives, repairs and acknowledges, and never waits for the codec. */
+static void *feeder_thread(void *arg)
+{
+	struct session *s = arg;
+	void *perf_session = NULL, *perf_report = NULL;
+	boost_thread(&perf_session, &perf_report);
+	uint64_t last_report = net_now_us();
+	while (!atomic_load(&s->dec_stop)) {
+		struct qframe q = {0};
+		bool have = false;
+		pthread_mutex_lock(&s->fq_mu);
+		if (!s->fq_count && !atomic_load(&s->dec_stop)) {
+			struct timespec ts;
+			clock_gettime(CLOCK_REALTIME, &ts);
+			ts.tv_nsec += 5000000;
+			if (ts.tv_nsec >= 1000000000) {
+				ts.tv_sec++;
+				ts.tv_nsec -= 1000000000;
+			}
+			pthread_cond_timedwait(&s->fq_cv, &s->fq_mu, &ts);
+		}
+		if (s->fq_count) {
+			if (s->fq_count > s->fq_max_depth)
+				s->fq_max_depth = s->fq_count;
+			q = s->fq[s->fq_head];
+			s->fq[s->fq_head].data = NULL;
+			s->fq_head = (s->fq_head + 1) % FQ_SLOTS;
+			s->fq_count--;
+			have = true;
+		}
+		pthread_mutex_unlock(&s->fq_mu);
+		if (have) {
+			uint64_t t0 = net_now_us();
+			codec_enter(s);
+			if (!(s->flush_to_idr && !q.idr)) { /* after a failure, frames that predict from lost ones are
+							       dropped until a keyframe */
+				s->flush_to_idr = false;
+				int rc = feed_frame(s, &q);
+				if (rc != 0) {
+					s->flush_to_idr = true;
+					atomic_store(&s->feed_error, true);
+				}
+			}
+			pthread_rwlock_unlock(&s->codec_rw);
+			uint64_t w = net_now_us() - t0;
+			if (w > s->feed_max_us)
+				s->feed_max_us = w;
+			if (perf_session && perf_report && w > 1000)
+				((perf_report_fn)perf_report)(perf_session, (int64_t)w * 1000);
+		}
+		free(q.data);
+		uint64_t now = net_now_us();
+		if (now - last_report >= 5000000) {
+			last_report = now;
+			report_feeder(s);
+		}
+	}
+	frameq_clear(s);
+	if (perf_session) {
+		void (*close_fn)(void *) = (void (*)(void *))dlsym(RTLD_DEFAULT, "APerformanceHint_closeSession");
+		if (close_fn)
+			close_fn(perf_session);
+	}
+	return NULL;
+}
+
+/* The other codec thread: takes the finished pictures out of the codec and presents them, waiting up to 3 ms for the
+ * next one instead of polling. It owns the presentation statistics. */
+static void *output_thread(void *arg)
+{
+	struct session *s = arg;
+	void *perf_session = NULL, *perf_report = NULL;
+	boost_thread(&perf_session, &perf_report);
+	uint64_t last_report = net_now_us();
+	while (!atomic_load(&s->dec_stop)) {
+		uint64_t t0 = net_now_us();
+		codec_enter(s);
+		drain_output(s, 3000);
+		pthread_rwlock_unlock(&s->codec_rw);
+		uint64_t w = net_now_us() - t0;
+		if (w > s->out_iter_max_us)
+			s->out_iter_max_us = w;
+		if (perf_session && perf_report && w > 4000) /* a pass that waited for a picture is not work */
+			((perf_report_fn)perf_report)(perf_session, (int64_t)w * 1000);
+		if (t0 - last_report >= 5000000) {
+			last_report = t0;
+			report_decoder(s);
+		}
+	}
+	if (perf_session) {
+		void (*close_fn)(void *) = (void (*)(void *))dlsym(RTLD_DEFAULT, "APerformanceHint_closeSession");
+		if (close_fn)
+			close_fn(perf_session);
+	}
+	return NULL;
 }
 
 static int send_hello(struct session *s, struct net_ctl *ctl, uint16_t type)
@@ -604,38 +870,10 @@ static ssize_t dsend(struct session *s, int ufd, struct sec_udp *udp, const stru
 	}
 }
 
-/* Media calls (dequeue, queue, release) are IPC to the codec service, and right after the tablet has been idle each one
- * cost about 5 ms where 0.3 ms is normal: a clump of 17 to 39 frames then took 100 to 190 ms in one pass, and the
- * frames behind it timed out. The receive thread asks the system for what a thread with a deadline gets: a higher
- * priority, and a performance hint session (Android 13 and newer, looked up at run time) that tells the scheduler to
- * give it a fast core and clock. */
-typedef void *(*perf_mgr_fn)(void);
-typedef void *(*perf_create_fn)(void *, const int32_t *, size_t, int64_t);
-typedef int (*perf_report_fn)(void *, int64_t);
-
-static void boost_thread(struct session *s)
-{
-	pid_t tid = (pid_t)syscall(SYS_gettid);
-	if (setpriority(PRIO_PROCESS, (id_t)tid, -8) == 0)
-		LOGI("receive thread priority raised (nice -8)");
-	else
-		LOGI("receive thread priority not raised: %s", strerror(errno));
-	perf_mgr_fn get_mgr = (perf_mgr_fn)dlsym(RTLD_DEFAULT, "APerformanceHint_getManager");
-	perf_create_fn create = (perf_create_fn)dlsym(RTLD_DEFAULT, "APerformanceHint_createSession");
-	s->perf_report = (void *)dlsym(RTLD_DEFAULT, "APerformanceHint_reportActualWorkDuration");
-	void *mgr = get_mgr ? get_mgr() : NULL;
-	if (mgr && create && s->perf_report) {
-		int32_t ids[1] = {(int32_t)tid};
-		s->perf_session = create(
-			mgr, ids, 1, 6000000); /* a pass of the loop should take well under a frame (11 ms at 90 Hz) */
-	}
-	LOGI("performance hint session: %s", s->perf_session ? "created" : "not available");
-}
-
 static void *run(void *arg)
 {
 	struct session *s = arg;
-	boost_thread(s);
+	boost_thread(&s->perf_session, &s->perf_report);
 	int cfd = -1, usb_dgram = -1;
 	struct usbmux *mux = NULL;
 	if (s->usb_fd >= 0) {
@@ -773,6 +1011,17 @@ static void *run(void *arg)
 	struct vrecv_config rc = {.session_id = su.session_id, .shard_size = su.params.shard_size};
 	struct vrecv_callbacks rcb = {.decode = decode_cb, .user = s};
 	vr = vrecv_create(&rc, &rcb);
+	atomic_store(&s->dec_stop, false);
+	if (pthread_create(&s->dec_thread, NULL, feeder_thread, s) != 0) {
+		set_status(s, "cannot start the decoder thread");
+		goto out;
+	}
+	s->dec_thread_started = true;
+	if (pthread_create(&s->out_thread, NULL, output_thread, s) != 0) {
+		set_status(s, "cannot start the decoder thread");
+		goto out;
+	}
+	s->out_thread_started = true;
 	ufd = s->usb_fd >= 0 ? usb_dgram : net_udp_bind(0);
 	if (s->usb_fd < 0)
 		net_tune_udp(ufd);
@@ -938,8 +1187,9 @@ static void *run(void *arg)
 			}
 			vrecv_decoder_error(vr);
 		}
+		if (atomic_exchange(&s->feed_error, false))
+			vrecv_decoder_error(vr); /* the decoder thread could not feed a frame: ask for a keyframe */
 		lap(s, 1);
-		drain_output(s);
 		{ /* the UI thread reported a rotation: tell the PC, which answers with RECONFIGURE */
 			unsigned pw = atomic_exchange(&s->pending_w, 0), ph2 = atomic_exchange(&s->pending_h, 0);
 			if (pw && ph2 && (pw != s->width || ph2 != s->height)) {
@@ -997,7 +1247,8 @@ static void *run(void *arg)
 				unsigned recent = atomic_exchange(&s->dec_recent_us, 0);
 				dec_report_us = recent > dec_report_us * 9 / 10 ? recent : dec_report_us * 9 / 10;
 				vrecv_set_decode_x10(vr, dec_report_us / 100);
-				vrecv_set_presented(vr, (uint32_t)s->rendered, (uint32_t)s->dropped_in_drain);
+				vrecv_set_presented(vr, (uint32_t)__atomic_load_n(&s->rendered, __ATOMIC_RELAXED),
+						    (uint32_t)__atomic_load_n(&s->dropped_in_drain, __ATOMIC_RELAXED));
 			}
 			int fn = vrecv_feedback_packet(vr, now, pkt, sizeof pkt);
 			if (fn > 0)
@@ -1041,7 +1292,7 @@ static void *run(void *arg)
 			last_rendered = s->rendered;
 			if (now - last_cadence >= 5000000) {
 				last_cadence = now;
-				report_cadence(s);
+				report_receive(s);
 			}
 		}
 		{ /* how long this pass took, apart from the wait in poll */
@@ -1053,20 +1304,7 @@ static void *run(void *arg)
 			s->loops++;
 			if (w > s->work_max_us) {
 				s->work_max_us = w;
-				s->worst_decode_us = s->pass_decode_us;
-				s->worst_drain_us = s->pass_drain_us;
-				s->worst_decode_calls = s->pass_decode_calls;
-				s->worst_deq_us = s->pass_deq_us;
-				s->worst_copy_us = s->pass_copy_us;
-				s->worst_queue_us = s->pass_queue_us;
-				s->worst_busy = s->pass_busy;
-				memcpy(s->worst_sec_us, s->sec_us, sizeof s->sec_us);
-				s->worst_send_max_us = s->pass_send_max_us;
 			}
-			s->pass_decode_us = s->pass_drain_us = 0;
-			s->pass_decode_calls = 0;
-			s->pass_deq_us = s->pass_copy_us = s->pass_queue_us = 0;
-			s->pass_busy = 0;
 			memset(s->sec_us, 0, sizeof s->sec_us);
 			s->pass_send_max_us = 0;
 			if (w > 20000)
@@ -1088,6 +1326,19 @@ static void *run(void *arg)
 out:
 	if (atomic_load(&s->stop))
 		atomic_store(&s->end_kind, 0); /* we asked for it: the app decides what happens next */
+	if (s->dec_thread_started) {	       /* the decoder thread uses the codec: it ends first */
+		atomic_store(&s->dec_stop, true);
+		pthread_mutex_lock(&s->fq_mu);
+		pthread_cond_broadcast(&s->fq_cv);
+		pthread_mutex_unlock(&s->fq_mu);
+		pthread_join(s->dec_thread, NULL);
+		s->dec_thread_started = false;
+	}
+	if (s->out_thread_started) {
+		atomic_store(&s->dec_stop, true);
+		pthread_join(s->out_thread, NULL);
+		s->out_thread_started = false;
+	}
 	close_codec(s);
 	if (s->perf_session) {
 		void (*close_fn)(void *) = (void (*)(void *))dlsym(RTLD_DEFAULT, "APerformanceHint_closeSession");
@@ -1128,6 +1379,9 @@ static jlong start_common(JNIEnv *env, jstring host, jint port, jint usb_fd, job
 	s->ctl_fd = -1;
 	pthread_mutex_init(&s->ctl_mu, NULL);
 	pthread_mutex_init(&s->status_mu, NULL);
+	pthread_rwlock_init(&s->codec_rw, NULL);
+	pthread_mutex_init(&s->fq_mu, NULL);
+	pthread_cond_init(&s->fq_cv, NULL);
 	pthread_mutex_init(&s->in_mu, NULL);
 	atomic_store(&s->end_kind, 1);
 	input_tx_init(&s->in_tx);

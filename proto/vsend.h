@@ -45,6 +45,11 @@ struct vsend_stats {
 	/* what the phone reported since the stats were last read (see vsend_take_report): its worst queue delay and
 	 * decode time, and the lowest receive rate seen, for diagnosing why the bitrate fell */
 	uint32_t fb_queue_max_us, fb_decode_max_x10, fb_recv_kbps_min;
+	/* since the stats were last read: how long the first packet of a frame waited for the pacer after the frame was
+	 * handed over (sum, count, longest) */
+	uint64_t pace_wait_sum_us, pace_wait_n, pace_wait_max_us;
+	uint64_t pace_debt_max_us; /* the longest the next permitted send time was ahead of the clock when the sender was asked for a packet */
+	unsigned q_normal_max, q_repair_max; /* the most packets waiting, new and repair */
 	/* the phone's own counters since the session began (cumulative, newest report); has_present is false for a
 	 * phone that does not send them */
 	bool fb_has_present;

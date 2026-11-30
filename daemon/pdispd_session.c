@@ -94,6 +94,13 @@ static void encode_and_submit(struct pdispd *x, const uint8_t *pixels, int strid
 	x->D.iv_conv += p.convert_ms;
 	x->D.iv_enc += p.encode_ms;
 	x->D.iv_n++;
+	{
+		uint64_t ce = net_now_us() - capture_us; /* grab start to encoded: the grab copies the whole picture,
+							    then upload, convert, encode */
+		x->D.iv_cap_enc_sum_us += ce;
+		if (ce > x->D.iv_cap_enc_max_us)
+			x->D.iv_cap_enc_max_us = ce;
+	}
 	if (p.size > x->D.iv_max_size)
 		x->D.iv_max_size = p.size;
 	if (ms > x->D.iv_max)
@@ -592,6 +599,9 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 			break;
 		}
 		uint64_t now = net_now_us();
+		if (x->D.iv_pass_start_us && now - x->D.iv_pass_start_us > x->D.iv_loop_max_us)
+			x->D.iv_loop_max_us = now - x->D.iv_pass_start_us; /* the whole pass, the wait in poll included */
+		x->D.iv_pass_start_us = now;
 		if (atomic_exchange(&x->disconnect_req, 0)) {
 			LOG("a client asked to end the session");
 			end = END_USER;
@@ -850,6 +860,16 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 				    "slowest %.2f ms, largest picture %zu KB",
 				    x->D.iv_n, x->D.iv_up / x->D.iv_n, x->D.iv_conv / x->D.iv_n,
 				    x->D.iv_enc / x->D.iv_n, x->D.iv_max, x->D.iv_max_size / 1024);
+			LOG("timeline per picture: grab start to encoded avg %.1f max %.1f ms; handed to the sender to "
+			    "first packet sent avg %.1f max %.1f ms (%llu)",
+			    x->D.iv_n ? x->D.iv_cap_enc_sum_us / 1000.0 / x->D.iv_n : 0.0,
+			    x->D.iv_cap_enc_max_us / 1000.0,
+			    st->pace_wait_n ? st->pace_wait_sum_us / 1000.0 / (double)st->pace_wait_n : 0.0,
+			    st->pace_wait_max_us / 1000.0, (unsigned long long)st->pace_wait_n);
+			LOG("sender: pacer ahead by up to %.1f ms, packets waiting up to %u new + %u repair; main loop pass up to %.1f ms (grab and encode %.1f ms of it at most)",
+			    st->pace_debt_max_us / 1000.0, st->q_normal_max, st->q_repair_max, x->D.iv_loop_max_us / 1000.0, x->D.iv_cap_enc_max_us / 1000.0);
+			x->D.iv_loop_max_us = 0;
+			x->D.iv_cap_enc_sum_us = x->D.iv_cap_enc_max_us = 0;
 			x->D.iv_up = x->D.iv_conv = x->D.iv_enc = x->D.iv_max = 0;
 			x->D.iv_max_size = 0;
 			x->D.iv_n = 0;

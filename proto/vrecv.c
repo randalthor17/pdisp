@@ -25,6 +25,9 @@ struct entry {
 	uint32_t ref;
 	uint64_t capture_us;
 	uint8_t vflags;
+	uint32_t rx_send_us; /* the first packet's send stamp, and the times it arrived and the frame completed: for the
+				delay breakdown */
+	uint64_t rx_first_us, rx_done_us;
 	bool deferred; /* the decoder was busy: this frame is complete, its reference is held, and it waits for the
 			  decoder */
 };
@@ -268,7 +271,7 @@ static void decode_frame(struct vrecv *vr, uint32_t id, uint32_t ref, uint64_t c
 		mark_lost(vr, id);
 		return;
 	}
-	struct vrecv_frame f = {id, ref, capture_us, vflags, data, size};
+	struct vrecv_frame f = {id, ref, capture_us, vflags, data, size, e->rx_send_us, e->rx_first_us, e->rx_done_us};
 	int rc = vr->cb.decode ? vr->cb.decode(&f, vr->cb.user) : 0;
 	if (rc > 0 && defer_frame(vr, e, id, ref, capture_us, vflags, data, size)) {
 		vr->decode_blocked = true; /* kept; offered again on the next tick */
@@ -361,6 +364,9 @@ static void on_complete(struct vrecv *vr, const struct vrx_frame *f, uint64_t no
 	struct entry *e = ent(vr, f->frame_id);
 	if (!e->used || e->id != f->frame_id || (e->st != FS_UNKNOWN))
 		return; /* already resolved or forgotten */
+	e->rx_send_us = f->first_send_us;
+	e->rx_first_us = f->first_seen_us;
+	e->rx_done_us = f->complete_us;
 
 	if (vr->deferred > 0 &&
 	    !vr->awaiting_idr) { /* the decoder is behind: this frame waits its turn, so decoding stays in order */
