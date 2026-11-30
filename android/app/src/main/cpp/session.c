@@ -47,6 +47,7 @@ struct session {
 				    impossible (do not retry) */
 	atomic_int stage;	 /* what the connection is doing, for the UI: STAGE_* */
 	atomic_uint pair_code;	 /* the pairing code to compare, while stage is STAGE_PAIRING */
+	atomic_uint stream_mhz; /* the refresh rate of the stream being decoded (0 before the PC has set one up); the app shows the panel in the matching mode */
 	atomic_uint info[8];	 /* live numbers while streaming: width, height, fps x 10, decoded, lost frames, IDR
 				    requests, touches sent, touches acknowledged */
 	atomic_int brightness;	 /* the screen brightness the PC asked for, 0..100, or -1 while it never did */
@@ -273,6 +274,7 @@ static int open_codec(struct session *s, const struct proto_stream_params *p)
 		return -1;
 	LOGI("decoder started: real-time priority %s, operating rate %d", (ok & 1) ? "yes" : "no", ok_rate);
 	atomic_store(&s->decoder_failed, false);
+	atomic_store(&s->stream_mhz, p->refresh_mhz);
 	s->frame_ns = p->refresh_mhz ? 1000000000000ull / p->refresh_mhz : 16666667;
 	s->next_slot_ns = 0;
 	{ /* run the panel at the stream's rate, not a 90 Hz multiple that judders (API 30, so looked up at run time) */
@@ -975,13 +977,13 @@ JNIEXPORT jlong JNICALL Java_dev_pdisp_PdispNative_nativeStartUsb(JNIEnv *env, j
 
 /* Why the session ended on its own: 0 we stopped it, 1 the link failed (the app should try again), 2 it was refused or
  * cannot work (it should not). */
-/* The connection stage, the pairing code and the live numbers (see struct session): int[11] = stage, pair code,
- * info[0..7], then the brightness the PC asked for (-1: none). */
+/* The connection stage, the pairing code and the live numbers (see struct session): int[12] = stage, pair code,
+ * info[0..7], then the brightness the PC asked for (-1: none), then the stream's refresh rate in millihertz (0: not set up yet). */
 JNIEXPORT jintArray JNICALL Java_dev_pdisp_PdispNative_nativeInfo(JNIEnv *env, jclass cls, jlong handle)
 {
 	(void)cls;
 	struct session *s = (struct session *)(intptr_t)handle;
-	jint v[11] = {0};
+	jint v[12] = {0};
 	v[10] = -1;
 	if (s) {
 		v[0] = atomic_load(&s->stage);
@@ -989,10 +991,11 @@ JNIEXPORT jintArray JNICALL Java_dev_pdisp_PdispNative_nativeInfo(JNIEnv *env, j
 		for (int i = 0; i < 8; i++)
 			v[2 + i] = (jint)atomic_load(&s->info[i]);
 		v[10] = atomic_load(&s->brightness);
+		v[11] = (jint)atomic_load(&s->stream_mhz);
 	}
-	jintArray out = (*env)->NewIntArray(env, 11);
+	jintArray out = (*env)->NewIntArray(env, 12);
 	if (out)
-		(*env)->SetIntArrayRegion(env, out, 0, 11, v);
+		(*env)->SetIntArrayRegion(env, out, 0, 12, v);
 	return out;
 }
 

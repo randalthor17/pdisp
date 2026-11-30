@@ -1,5 +1,6 @@
 package dev.pdisp
 
+import android.util.Log
 import android.app.Activity
 import android.app.KeyguardManager
 import android.app.PendingIntent
@@ -193,8 +194,7 @@ class SessionController(private val activity: Activity, private val store: Store
     private fun sessionStarted() {
         if (handle == 0L) return
         PdispNative.nativeSetPalmRejection(handle, store.settings.palmRejection, palmSizePx())
-        // match the panel's refresh to the stream: 60 fps on a 90 Hz panel lands on uneven vsync slots
-        activity.window.attributes = activity.window.attributes.also { it.preferredRefreshRate = 60f }
+        appliedStreamMhz = 0 // the panel is put in the mode matching the stream once the PC has chosen its rate (see applyPanelMode)
         // Wi-Fi power save batches packets for tens of milliseconds, which shows up as stutter
         val wm = activity.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "pdisp").also { it.acquire() }
@@ -210,6 +210,7 @@ class SessionController(private val activity: Activity, private val store: Store
             val info = PdispNative.nativeInfo(handle)
             stage = info[0]
             if (info.size > 10 && info[10] != pcBrightness) pcBrightness = info[10]
+            if (info.size > 11 && info[11] != appliedStreamMhz) applyPanelMode(info[11])
             if (stage != lastStage) { lastStage = stage; stageSinceMs = System.currentTimeMillis() }
             slow = stage != STAGE_STREAMING && stage != STAGE_PAIRING && System.currentTimeMillis() - stageSinceMs > 4000
             when (stage) {
@@ -308,6 +309,24 @@ class SessionController(private val activity: Activity, private val store: Store
             .map { (it.refreshRate * 1000 + 0.5f).toInt() }.distinct().sortedDescending().ifEmpty { listOf(60000) }
         val rates = all.filter { cap == 0 || it <= cap * 1000 + 500 }.ifEmpty { listOf(all.last()) }
         return DisplayInfo(w, h, rates.toIntArray())
+    }
+
+    private var appliedStreamMhz = 0
+
+    /** Runs the panel in the display mode that matches the stream's rate (RefreshPolicy), so a 90 Hz stream is not shown on a panel set to 60 or on an
+     *  uneven multiple. The native session also tells the compositor the stream's rate (ANativeWindow_setFrameRate); this picks the mode outright. Samsung's
+     *  "Motion smoothness" setting can still hold the panel at 60 Hz: the window's request is only a preference. */
+    private fun applyPanelMode(streamMhz: Int) {
+        appliedStreamMhz = streamMhz
+        if (streamMhz <= 0) return
+        val display = if (Build.VERSION.SDK_INT >= 30) activity.display!! else @Suppress("DEPRECATION") activity.windowManager.defaultDisplay
+        val size = display.mode
+        val modes = display.supportedModes
+            .filter { maxOf(it.physicalWidth, it.physicalHeight) == maxOf(size.physicalWidth, size.physicalHeight) }
+            .map { RefreshPolicy.Mode(it.modeId, it.refreshRate) }
+        val m = RefreshPolicy.pick(modes, streamMhz) ?: return
+        Log.i("pdisp", "stream ${streamMhz / 1000.0} Hz: panel mode ${m.id} (${m.hz} Hz)")
+        activity.window.attributes = activity.window.attributes.also { it.preferredDisplayModeId = m.id; it.preferredRefreshRate = 0f }
     }
 
     /** The refresh rates the display has, in Hz, for the settings screen. */

@@ -144,7 +144,14 @@ series only. The 6.6 Mbit/s collapse itself did not happen again in the runs aft
    decoder refuses 110 and 120, should now give 90 and never a 120 it cannot decode. This replaces the idea of clamping to the display's maximum, because
    the display and the decoder disagree on that tablet. Checked on the Pixel 8a (both rates kept, 120 chosen with `-R 120`). Not checked on the tablet: it
    is not on adb, so the new app was not installed there.
-3. Not done: choosing the rate by itself from the link quality (starting at 60 and trying higher), and a per-transport default.
+3. **The phone shows the panel in the mode that matches the stream** (`RefreshPolicy`, `Session.applyPanelMode`; step 2 of the high-refresh work). Before, the
+   app asked the window for 60 Hz whatever the stream was, which fought the native `ANativeWindow_setFrameRate`. Now, once the PC has chosen a rate (and again
+   after a rate change), the window asks for the display mode with that rate (`preferredDisplayModeId`): the stream's own rate if the panel has it; else the lowest
+   whole multiple (60 on a 120 Hz panel); else the lowest rate above it; else the fastest. Checked on the Tab S9 FE (modes 90, 60 and 30 Hz) over Wi-Fi
+   with a test build: a 90 Hz stream moved the panel from mode 2 (60) to mode 1 (90), and a 60 Hz stream put it back on mode 2; unit tests in
+   `android/app/src/test`. Samsung's *Motion smoothness* setting (Standard against Adaptive) can cap what a window is allowed to request, so a tablet
+   left on Standard may stay at 60 Hz whatever the app asks: switch it to Adaptive for 90 or 120 Hz. That cap was not tested here.
+4. Not done: choosing the rate by itself from the link quality (starting at 60 and trying higher), and a per-transport default.
 
 ## Real text (loopback)
 `tests/m10_real_text_check.sh` (opt-in, `PDISP_TEST_WINDOWS=1`: it opens a kitty window and moves it fullscreen to the virtual output) shows `daemon/pdispd_session.c`
