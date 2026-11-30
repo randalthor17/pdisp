@@ -293,3 +293,28 @@ upward probe (`docs/lifecycle.md`). A real session with a test build (own config
    above), so the link can carry the rate; what differs is sparse traffic at 90 pictures a second. Suspects, not tested: the tablet's Wi-Fi radio or CPU
    dropping into idle states between sparse packets, and the keyframes that follow the first losses adding bursts. Not tried: the same wiggle over USB, or with
    a steady filler stream to keep the radio busy.
+
+### The 90 Hz pointer case: what was ruled out (same session series, 2026-12-01)
+
+The fixes above stopped the bitrate collapse and made the step-down fast (about 3 s after the pointer starts moving, instead of 15 s), but 90 Hz with the pointer
+moving after a still stretch still fails on this tablet over this Wi-Fi. Measured so far, all with real sessions and the pointer wiggled by hand after about
+25 s of a still screen:
+
+| tried | result |
+|---|---|
+| the tablet's decoder alone (paced decode benchmark: trickle then 90 pictures/s, both codecs, with and without the operating rate) | latency 10 to 16 ms; one run in about nine showed a 50 to 180 ms stall that did not repeat. Not a systematic cause |
+| the phone's receive loop (new `SOCKWAIT` and `SLOWEST PASS` log lines: kernel receive timestamps, time per pass split by section) | before the step-down the loop's slowest pass was under 60 ms and datagrams waited under 30 ms in the socket buffer. The 250 to 310 ms passes in the logs are the step-down itself (`RECONFIGURE` reopens the decoder) |
+| static refinement (`-F 0`) | fails the same way |
+| a keepalive every 5 ms while the screen is still (`PDISP_KEEPALIVE_MS=5`) | fails the same way |
+| 60 Hz from a cold start | the same wake-up glitch (24 frames lost, 80 ms delay) but it stays short: no keyframe storm, no step-down, clean in about 6 s |
+
+What the logs show at the start of the wiggle at 90 Hz: the PC sends 12 to 17 Mbit/s for the first 2 s (the still screen was at 0.3), the phone's one-way
+delay goes to 60 to 100 ms and then 200 to 360 ms, 25 to 55 frames are lost per 2 s, and the PC forces keyframes (254 KB each; 7 of 9 forced by its own
+"too many unresolved frames" rule, none asked for by the phone), which makes it worse. Steady full-motion traffic at 90 Hz on the same link is clean, and so is a
+steady wiggle after the fall back to 60 Hz. The leading explanation, not proven: the Wi-Fi link (or the tablet's radio) copes badly with a sudden jump in
+load after being idle, and 90 Hz puts enough frames in flight during that delay to turn a short glitch into a cascade. Not tried: the same case over USB (no
+radio), a ramping pacer that spreads the first burst, smaller keyframes (VBV), and the test with a different access point or band.
+
+The phone's diagnostics stay in the app: `SOCKWAIT`, `SLOWEST PASS` and its `where:` line are in the 5-second log (tag `pdisp`); the daemon logs the cause of each
+keyframe, the largest picture per interval and the rate it really sends. `tests/bench_decode.sh` and the `--es bench` extras (`docs/app.md`) reproduce the decoder
+runs.

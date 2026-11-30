@@ -332,7 +332,7 @@ JNIEXPORT jstring JNICALL Java_dev_pdisp_PdispNative_nativeBenchPaced(JNIEnv *en
 					     (size_t)busy_fps * (size_t)busy_ms / 1000 + 4) +
 			   64;
 	struct lat_set idle = {malloc(cap * 4), 0, cap}, wake = {malloc(cap * 4), 0, cap},
-		       steady = {malloc(cap * 4), 0, cap};
+		       steady = {malloc(cap * 4), 0, cap}, slice1 = {malloc(cap * 4), 0, cap}, slice2 = {malloc(cap * 4), 0, cap};
 	uint64_t due_ns[512] = {0};
 	uint8_t kind[512] = {
 		0}; /* 0 idle, 1 wake-up part of a burst, 2 the rest of it, 3 the first picture (not measured) */
@@ -361,7 +361,7 @@ JNIEXPORT jstring JNICALL Java_dev_pdisp_PdispNative_nativeBenchPaced(JNIEnv *en
 				if (buf && p->len <= bcap) {
 					memcpy(buf, data + p->off, p->len);
 					due_ns[fed % 512] = next_due;
-					kind[fed % 512] = fed == 0 ? 3 : !busy ? 0 : in_phase < WAKE_FRAMES ? 1 : 2;
+					kind[fed % 512] = fed == 0 ? 3 : !busy ? 0 : in_phase < WAKE_FRAMES ? 1 : in_phase < 2 * WAKE_FRAMES ? 4 : in_phase < 3 * WAKE_FRAMES ? 5 : 2;
 					AMediaCodec_queueInputBuffer(c, (size_t)i, 0, p->len, fed * 1000, 0);
 					fed++;
 				} else {
@@ -402,6 +402,12 @@ JNIEXPORT jstring JNICALL Java_dev_pdisp_PdispNative_nativeBenchPaced(JNIEnv *en
 				case 2:
 					lat_add(&steady, d);
 					break;
+				case 4:
+					lat_add(&slice1, d);
+					break;
+				case 5:
+					lat_add(&slice2, d);
+					break;
 				default:
 					break;
 				}
@@ -418,20 +424,24 @@ JNIEXPORT jstring JNICALL Java_dev_pdisp_PdispNative_nativeBenchPaced(JNIEnv *en
 	AMediaCodec_delete(c);
 	ANativeWindow_release(win);
 
-	char res[900];
+	char res[1200];
 	snprintf(res, sizeof res,
 		 "%s %dx%d paced, idle %d fps %d ms then %d fps %d ms x%d (operating rate %d, real-time priority %s); "
 		 "due to output: ",
 		 mime, width, height, idle_fps, idle_ms, busy_fps, busy_ms, rounds, (hints & 2) ? rate : 0,
 		 (hints & 1) ? "yes" : "no");
 	lat_text(&idle, "idle", res, sizeof res);
-	lat_text(&wake, "wake-up", res, sizeof res);
-	lat_text(&steady, "burst", res, sizeof res);
+	lat_text(&wake, "burst 0-0.33 s", res, sizeof res);
+	lat_text(&slice1, "burst 0.33-0.67 s", res, sizeof res);
+	lat_text(&slice2, "burst 0.67-1 s", res, sizeof res);
+	lat_text(&steady, "burst after 1 s", res, sizeof res);
 	snprintf(res + strlen(res), sizeof res - strlen(res), "no free input buffer %llu times",
 		 (unsigned long long)no_buffer);
 	free(idle.v);
 	free(wake.v);
 	free(steady.v);
+	free(slice1.v);
+	free(slice2.v);
 	free(data);
 	free(pics);
 	LOGI("bench: %s", res);

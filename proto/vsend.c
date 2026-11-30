@@ -115,8 +115,10 @@ struct vsend *vsend_create(const struct vsend_config *cfg, const struct vsend_ca
 		vs->cfg.fec_percent_max = 30;
 	if (!vs->cfg.pace_factor_percent)
 		vs->cfg.pace_factor_percent = 150;
-	if (!vs->cfg.keepalive_us)
-		vs->cfg.keepalive_us = 100000;
+	if (!vs->cfg.keepalive_us) {
+		const char *e = getenv("PDISP_KEEPALIVE_MS"); /* experiments: how often a still screen sends a packet */
+		vs->cfg.keepalive_us = e && atoi(e) > 0 ? (uint64_t)atoi(e) * 1000 : 100000;
+	}
 	if (!vs->cfg.frame_interval_us)
 		vs->cfg.frame_interval_us = 16667;
 	if (!vs->cfg.repair_gap_us)

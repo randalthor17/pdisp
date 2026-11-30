@@ -16,6 +16,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <sys/system_properties.h>
+#include <sys/socket.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <time.h>
@@ -103,7 +104,26 @@ struct session {
 	uint64_t last_arrival_us;
 	uint32_t arrivals_us[1024];
 	unsigned n_arrivals;
+	/* where the delay is: how long each datagram waited in the kernel's socket buffer before the receive loop read
+	 * it (kernel receive timestamps), and how long one pass of the loop took. A large wait means this app was busy;
+	 * a small wait with late frames means they were late before they reached the phone. */
+	uint32_t sockwait_us[2048];
+	unsigned n_sockwait;
+	uint64_t work_max_us;
+	unsigned work_over20, work_over50, loops;
+	uint64_t pass_decode_us,
+		pass_drain_us; /* time spent in decode_cb and in drain_output during the current pass of the loop */
+	unsigned pass_decode_calls;
+	uint64_t worst_decode_us, worst_drain_us; /* the same for the slowest pass of this report interval */
+	unsigned worst_decode_calls;
+	/* where one pass of the loop spends its time: receive loop, control socket, drain_output, vrecv_tick, the sends
+	 * before the feedback, the feedback send, the rest; and the longest single sendto */
+	uint64_t sec_us[7], worst_sec_us[7], last_lap_us, pass_send_max_us, worst_send_max_us;
 };
+
+#ifndef SO_TIMESTAMPNS
+#define SO_TIMESTAMPNS 35
+#endif
 
 static int cmp_u32(const void *a, const void *b)
 {
@@ -129,6 +149,24 @@ static void report_cadence(struct session *s)
 		     s->arrivals_us[m * 95 / 100] / 1000.0, s->arrivals_us[m * 99 / 100] / 1000.0,
 		     s->arrivals_us[m - 1] / 1000.0);
 	}
+	if (s->n_sockwait >= 10) {
+		qsort(s->sockwait_us, s->n_sockwait, sizeof s->sockwait_us[0], cmp_u32);
+		unsigned m = s->n_sockwait;
+		LOGI("SOCKWAIT n=%u ms_in_socket_buffer p50=%.1f p95=%.1f p99=%.1f max=%.1f  loop: %u passes, longest "
+		     "%.1f ms, over20=%u over50=%u",
+		     m, s->sockwait_us[m / 2] / 1000.0, s->sockwait_us[m * 95 / 100] / 1000.0,
+		     s->sockwait_us[m * 99 / 100] / 1000.0, s->sockwait_us[m - 1] / 1000.0, s->loops,
+		     s->work_max_us / 1000.0, s->work_over20, s->work_over50);
+		LOGI("SLOWEST PASS %.1f ms: %.1f ms in decode_cb (%u frames; includes the draining it does while "
+		     "waiting for an input buffer), %.1f ms in drain_output",
+		     s->work_max_us / 1000.0, s->worst_decode_us / 1000.0, s->worst_decode_calls,
+		     s->worst_drain_us / 1000.0);
+		LOGI("  where: receive loop %.1f ms, control socket %.1f, drain_output %.1f, vrecv_tick %.1f, sends "
+		     "%.1f, feedback send %.1f, rest %.1f; longest single sendto %.1f ms",
+		     s->worst_sec_us[0] / 1000.0, s->worst_sec_us[1] / 1000.0, s->worst_sec_us[2] / 1000.0,
+		     s->worst_sec_us[3] / 1000.0, s->worst_sec_us[4] / 1000.0, s->worst_sec_us[5] / 1000.0,
+		     s->worst_sec_us[6] / 1000.0, s->worst_send_max_us / 1000.0);
+	}
 	if (s->n_dec >= 10) {
 		qsort(s->dec_us, s->n_dec, sizeof s->dec_us[0], cmp_u32);
 		unsigned m = s->n_dec;
@@ -150,6 +188,13 @@ static void report_cadence(struct session *s)
 	s->n_dec = 0;
 	s->n_arrivals = 0;
 	s->n_intervals = 0;
+	s->n_sockwait = 0;
+	s->work_max_us = 0;
+	s->worst_decode_us = s->worst_drain_us = 0;
+	s->worst_decode_calls = 0;
+	memset(s->worst_sec_us, 0, sizeof s->worst_sec_us);
+	s->worst_send_max_us = 0;
+	s->work_over20 = s->work_over50 = s->loops = 0;
 	s->over25 = s->over40 = s->over70 = 0;
 }
 
@@ -291,6 +336,13 @@ static int open_codec(struct session *s, const struct proto_stream_params *p)
 
 static void drain_output(struct session *s);
 
+static void lap(struct session *s, int section)
+{
+	uint64_t t = net_now_us();
+	s->sec_us[section] += t - s->last_lap_us;
+	s->last_lap_us = t;
+}
+
 /* Which of the display's refresh rates each codec's decoder can really sustain: a vendor refuses an operating rate
  * above what it can reserve in real time (the Tab S9 FE refuses 110 and 120 although its panel runs 120, and that can
  * differ between HEVC and H.264). The result goes to the PC in HELLO as a limit per codec, and the PC picks the codec
@@ -327,7 +379,7 @@ static void probe_codec_limits(struct session *s)
 
 /* vrecv's decode callback: copy the access unit into a free codec input buffer. Non-zero means the decoder could not
  * take it, which makes the receiver ask for an IDR. */
-static int decode_cb(const struct vrecv_frame *f, void *user)
+static int decode_cb_inner(const struct vrecv_frame *f, void *user)
 {
 	struct session *s = user;
 	if (!s->codec || atomic_load(&s->decoder_failed))
@@ -369,6 +421,17 @@ static int decode_cb(const struct vrecv_frame *f, void *user)
 	return 0;
 }
 
+static int decode_cb(const struct vrecv_frame *f, void *user)
+{
+	struct session *s = user;
+	uint64_t t0 = net_now_us();
+	int rc = decode_cb_inner(f, user);
+	s->pass_decode_us +=
+		net_now_us() - t0; /* includes the drain_output calls made while waiting for an input buffer */
+	s->pass_decode_calls++;
+	return rc;
+}
+
 /* Presents decoded pictures on a regular grid of display times. A picture that is ready is not shown "now" (the display
  * then takes it at whatever refresh comes next, and a second picture ready in the same moment replaces it): each gets
  * the next free slot, one frame interval after the previous, and SurfaceFlinger shows it at the vsync at or after that
@@ -381,7 +444,7 @@ static uint64_t mono_ns(void)
 	return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
 }
 
-static void drain_output(struct session *s)
+static void drain_output_inner(struct session *s)
 {
 	if (!s->codec)
 		return;
@@ -454,6 +517,13 @@ static void drain_output(struct session *s)
 	}
 }
 
+static void drain_output(struct session *s)
+{
+	uint64_t t0 = net_now_us();
+	drain_output_inner(s);
+	s->pass_drain_us += net_now_us() - t0;
+}
+
 static int send_hello(struct session *s, struct net_ctl *ctl, uint16_t type)
 {
 	struct proto_hello h;
@@ -494,7 +564,14 @@ static ssize_t dsend(struct session *s, int ufd, struct sec_udp *udp, const stru
 		return -1;
 	if (s->usb_fd >= 0)
 		return send(ufd, tmp, (size_t)sn, MSG_DONTWAIT);
-	return sendto(ufd, tmp, (size_t)sn, 0, (const struct sockaddr *)to, sizeof *to);
+	{
+		uint64_t t0 = net_now_us();
+		ssize_t r = sendto(ufd, tmp, (size_t)sn, 0, (const struct sockaddr *)to, sizeof *to);
+		uint64_t d = net_now_us() - t0;
+		if (d > s->pass_send_max_us)
+			s->pass_send_max_us = d;
+		return r;
+	}
 }
 
 static void *run(void *arg)
@@ -640,6 +717,11 @@ static void *run(void *arg)
 	ufd = s->usb_fd >= 0 ? usb_dgram : net_udp_bind(0);
 	if (s->usb_fd < 0)
 		net_tune_udp(ufd);
+	if (s->usb_fd < 0) {
+		int on = 1;
+		setsockopt(ufd, SOL_SOCKET, SO_TIMESTAMPNS, &on,
+			   sizeof on); /* kernel receive times, to tell a busy app from a late network */
+	}
 	{ /* keyframes arrive as bursts of 100+ packets: the default receive buffer overflows */
 		int rcvbuf = 4 << 20;
 		setsockopt(ufd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof rcvbuf);
@@ -675,10 +757,32 @@ static void *run(void *arg)
 		struct pollfd p[2] = {{.fd = ufd, .events = POLLIN}, {.fd = cfd, .events = POLLIN}};
 		poll(p, 2, 2);
 		uint64_t now = net_now_us();
+		s->last_lap_us = now;
 		for (;;) {
-			ssize_t got = recv(ufd, pkt, sizeof pkt, 0);
+			struct iovec iov = {pkt, sizeof pkt};
+			union {
+				char buf[CMSG_SPACE(sizeof(struct timespec))];
+				struct cmsghdr align;
+			} ctl_buf;
+			struct msghdr mh = {.msg_iov = &iov,
+					    .msg_iovlen = 1,
+					    .msg_control = ctl_buf.buf,
+					    .msg_controllen = sizeof ctl_buf.buf};
+			ssize_t got = recvmsg(ufd, &mh, 0);
 			if (got < 0)
 				break;
+			for (struct cmsghdr *cm = CMSG_FIRSTHDR(&mh); cm; cm = CMSG_NXTHDR(&mh, cm))
+				if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SO_TIMESTAMPNS &&
+				    s->n_sockwait < 2048) {
+					struct timespec kt, rt;
+					memcpy(&kt, CMSG_DATA(cm), sizeof kt);
+					clock_gettime(CLOCK_REALTIME, &rt);
+					int64_t w = ((int64_t)rt.tv_sec - kt.tv_sec) * 1000000 +
+						    (rt.tv_nsec - kt.tv_nsec) / 1000;
+					s->sockwait_us[s->n_sockwait++] = (uint32_t)(w < 0	   ? 0
+										     : w > 4000000 ? 4000000
+												   : w);
+				}
 			{ /* only authenticated, fresh datagrams reach the protocol code */
 				int o = sec_udp_open(&udp, pkt, (size_t)got);
 				if (o < 0)
@@ -723,6 +827,7 @@ static void *run(void *arg)
 			}
 			vrecv_on_packet(vr, pkt, (size_t)got, now);
 		}
+		lap(s, 0);
 		if (p[1].revents & (POLLIN | POLLHUP)) {
 			for (;;) {
 				r = net_ctl_recv(&ctl, &type, &payload, &plen, 0);
@@ -774,6 +879,7 @@ static void *run(void *arg)
 			}
 			vrecv_decoder_error(vr);
 		}
+		lap(s, 1);
 		drain_output(s);
 		{ /* the UI thread reported a rotation: tell the PC, which answers with RECONFIGURE */
 			unsigned pw = atomic_exchange(&s->pending_w, 0), ph2 = atomic_exchange(&s->pending_h, 0);
@@ -784,6 +890,7 @@ static void *run(void *arg)
 					set_status(s, "display changed to %ux%u, waiting for the PC", pw, ph2);
 			}
 		}
+		lap(s, 2);
 		vrecv_tick(vr, now);
 		{ /* when does the receiver give up on frames? (startup bursts versus steady state) */
 			const struct vrecv_stats *gs = vrecv_stats(vr);
@@ -795,6 +902,7 @@ static void *run(void *arg)
 				last_given_up = gs->frames_given_up;
 			}
 		}
+		lap(s, 3);
 		if (!streaming && now >= next_hello) { /* until video arrives keep telling the PC where we are */
 			next_hello = now + 100000;
 			hn = vrecv_make_packet(vr, PROTO_PKT_HELLO_UDP, NULL, 0, hb, sizeof hb);
@@ -822,6 +930,7 @@ static void *run(void *arg)
 					DSEND(ip, (size_t)pn);
 			}
 		}
+		lap(s, 4);
 		if (now >= next_fb) {
 			next_fb = now + 10000;
 			{ /* the slowest decode of the last ~100 ms: the newest slow one counts fully, older ones fade
@@ -835,6 +944,7 @@ static void *run(void *arg)
 			if (fn > 0)
 				DSEND(pkt, (size_t)fn);
 		}
+		lap(s, 5);
 		if (now >= next_ping) {
 			next_ping = now + 1000000;
 			uint8_t tb[8];
@@ -874,6 +984,27 @@ static void *run(void *arg)
 				last_cadence = now;
 				report_cadence(s);
 			}
+		}
+		{ /* how long this pass took, apart from the wait in poll */
+			lap(s, 6);
+			uint64_t w = net_now_us() - now;
+			s->loops++;
+			if (w > s->work_max_us) {
+				s->work_max_us = w;
+				s->worst_decode_us = s->pass_decode_us;
+				s->worst_drain_us = s->pass_drain_us;
+				s->worst_decode_calls = s->pass_decode_calls;
+				memcpy(s->worst_sec_us, s->sec_us, sizeof s->sec_us);
+				s->worst_send_max_us = s->pass_send_max_us;
+			}
+			s->pass_decode_us = s->pass_drain_us = 0;
+			s->pass_decode_calls = 0;
+			memset(s->sec_us, 0, sizeof s->sec_us);
+			s->pass_send_max_us = 0;
+			if (w > 20000)
+				s->work_over20++;
+			if (w > 50000)
+				s->work_over50++;
 		}
 	}
 	/* tell the PC we are leaving */
