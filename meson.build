@@ -120,6 +120,9 @@ test('h264 headers unit', test_h264_headers)
 
 test_codecs = executable('test_codecs', 'tests/test_codecs.c', 'daemon/codecs.c', dependencies: proto_dep, include_directories: inc)
 test('codec sets', test_codecs)
+test_jitter = executable('test_jitter', 'tests/test_jitter.c', include_directories: inc)
+test('jitter budget', test_jitter)
+
 test_codedsize = executable('test_codedsize', 'tests/test_codedsize.c', 'daemon/codedsize.c', include_directories: inc)
 test('coded size', test_codedsize)
 

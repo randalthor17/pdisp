@@ -378,3 +378,10 @@ The phone can show only one a frame interval, so it skipped about 11 pictures a 
 The daemon now holds a new capture that comes more than a tenth of an interval early and encodes the newest screen at the next slot
 (`frames_coalesced`, logged in `pictures this interval`). Over Wi-Fi: 80 new captures a second, 0.08 skipped a second at the phone, capture to
 screen 27 to 29 ms at p50 and 31 to 41 ms at p95 (35 and 41 to 59 ms before). The stream stayed at 90 Hz.
+
+### Time-based backlog on the phone (step 7, Wi-Fi wiggle, 2026-12-06)
+Pictures out of the decoder each get the next slot on the presentation grid; when the grid is more than a budget behind, the oldest are dropped. The budget was
+1.5 frame intervals, which is 12.5 ms at 120 Hz and so shorter than the 20 to 35 ms spread of arrival times seen on Wi-Fi. It is now a time:
+1.5 intervals plus twice the measured spread of the gaps between pictures, at most 40 ms (`android/app/src/main/cpp/jitter.h`, `tests/test_jitter.c`).
+The budget only matters after a burst, never in steady state, so it costs no latency when the link is calm. Measured at 90 Hz over Wi-Fi it changes nothing
+(0.06 pictures a second skipped, capture to screen 28 ms at p50 and 36 ms or less at p95); the case it is for, 120 Hz on Wi-Fi, is not measured yet.

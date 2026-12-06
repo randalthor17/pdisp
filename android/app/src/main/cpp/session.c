@@ -31,6 +31,7 @@
 #include "handshake.h"
 #include "identity.h"
 #include "inputseq.h"
+#include "jitter.h"
 #include "net.h"
 #include "palm.h"
 #include "proto.h"
@@ -127,7 +128,8 @@ struct session {
 	atomic_bool decoder_failed;
 	uint64_t decoded, rendered, input_refused, dropped_in_drain;
 	uint64_t last_drain_us, outputs, slow_logged; /* for the slow-frame log */
-	uint64_t frame_ns, next_slot_ns;	      /* the presentation grid: one slot per frame interval */
+	struct jitter jit; /* arrival spread of the decoded pictures: sets how deep a backlog is kept (jitter.h) */
+	uint64_t frame_ns, next_slot_ns; /* the presentation grid: one slot per frame interval */
 
 	/* render cadence: intervals between presented pictures, for the periodic report */
 	uint64_t last_render_us;
@@ -451,6 +453,7 @@ static int open_codec_locked(struct session *s, const struct proto_stream_params
 	atomic_store(&s->stream_mhz, p->refresh_mhz);
 	s->frame_ns = p->refresh_mhz ? 1000000000000ull / p->refresh_mhz : 16666667;
 	s->next_slot_ns = 0;
+	memset(&s->jit, 0, sizeof s->jit);
 	{ /* run the panel at the stream's rate, not a 90 Hz multiple that judders (API 30, so looked up at run time) */
 		typedef int32_t (*set_frame_rate_fn)(ANativeWindow *, float, int8_t);
 		set_frame_rate_fn fn = (set_frame_rate_fn)dlsym(RTLD_DEFAULT, "ANativeWindow_setFrameRate");
@@ -642,9 +645,12 @@ static void drain_output(struct session *s, int first_timeout_us)
 				break;
 			}
 		uint64_t now = mono_ns(), step = s->frame_ns ? s->frame_ns : 16666667;
+		jitter_note(&s->jit, now, step);
 		uint64_t slot = s->next_slot_ns > now ? s->next_slot_ns : now;
-		if (slot > now + step + step / 2) { /* more than one frame behind: skip this picture so the grid catches
-						       up (latency over smoothness) */
+		if (slot >
+		    now + jitter_budget_ns(&s->jit,
+					   step)) { /* behind by more than the jitter budget (a time, not a frame
+					   count): skip this picture so the grid catches up (latency over smoothness) */
 			CALL(3, AMediaCodec_releaseOutputBuffer(s->codec, (size_t)idx, false));
 			s->dropped_in_drain++;
 			continue;
