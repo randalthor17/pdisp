@@ -345,3 +345,29 @@ run with the pointer wiggled by hand:
 So 90 Hz holds under sustained motion and with a steady pointer, and falls back to 60 Hz within seconds when the pointer starts moving after a still screen on this
 tablet. The remaining suspect is the phone's per-frame cost of feeding the codec (about 5 ms) on a thread that is also receiving and acknowledging; the next step
 would be to move the codec feeding and draining to its own thread so that receiving and feedback never wait on codec IPC. Not done.
+
+## Where the delay of a pointer movement went, and what fixed it (Tab S9 FE, USB and Wi-Fi, 2026-12-06)
+Wiggling the pointer after a still screen at 90 Hz. The phone's `LATENCY` line (capture to the screen) is the figure that matches what a hand feels.
+
+| | capture to screen p50 / p95 |
+|---|---|
+| before | about 80 / 170 to 200 ms |
+| after the two sender fixes, USB | 38 / 59 ms |
+| after the two sender fixes, Wi-Fi | 35 / 41 to 59 ms (still screen: 27 ms) |
+
+Both causes were in the PC's sending, not in the link or the phone:
+- The pacer's catch-up credit was a fixed 2 ms. The daemon loop spends about 7.5 ms of each 11 ms frame encoding and sends once a frame, so each pass
+  sent about 12 packets (11 Mbit/s of a 60 Mbit/s pace). A queue of 1000 packets built up and the first packet of a picture left 100 to 450 ms after it was
+  handed over. The credit is now half a frame interval (a whole interval made bursts the controller read as delay). `test_pacer_with_a_busy_loop`
+  reproduces it: the queue reached 1.35 MB with the old cap.
+- With several display updates waiting, the loop encoded all of them before it sent anything, so the first picture waited for the encodes of the
+  others (15 to 25 ms). Each picture's packets now go out right after its encode (`send_due`).
+
+What is left of the 38 ms: encode about 7.5 ms, sender wait about 8, link 1 to 4, decoder 12 to 17 ms and the wait for the next screen refresh (up to 11 ms at 90 Hz).
+
+Decoder, measured on the tablet (no change worth keeping, step 6 of the high-refresh work):
+- Decode latency barely follows the picture size (14.1 ms at 100%, 12.5 ms at 75%): most of it is the decoder's own pipeline depth.
+- Vendor keys the decoder lists (`display-delay`, `dpb-num`, `extra-buffer-num`, `reorder-timestamp`, `decode-order`), each tried alone in the paced decode benchmark:
+  no difference from the baseline (about 13 ms against 13 ms, run to run spread of 1 to 3 ms). They are vendor-specific, so none is used.
+- A stream with 2 reference pictures instead of 7: no difference either.
+- H.264 against HEVC, still screen: decode 7.8 against 10.8 ms at the median but a worse tail (p95 16.9 against 13.7 ms); not clearly better.
