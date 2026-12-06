@@ -24,10 +24,11 @@ struct vsend_config {
 	unsigned pace_factor_percent; /* send rate as a percentage of the target bitrate, default 150 */
 	uint64_t keepalive_us;	      /* KEEPALIVE after this long without video, default 100 ms */
 	uint64_t repair_gap_us;	      /* minimum time between repairs for the same block, default 8 ms */
-	uint64_t pace_burst_us;	      /* how far behind schedule the pacer may catch up in one go, default 2 ms */
-	uint32_t max_resend_bytes;    /* largest frame resent in answer to a whole-frame NACK, default 64 KiB */
-	uint64_t frame_interval_us;   /* 1e6 / refresh rate, default 16667: scales how many frames in flight count as a
-					 problem */
+	uint64_t pace_burst_us; /* how far behind schedule the pacer may catch up in one go, default one frame interval
+				   (at least 2 ms) */
+	uint32_t max_resend_bytes;  /* largest frame resent in answer to a whole-frame NACK, default 64 KiB */
+	uint64_t frame_interval_us; /* 1e6 / refresh rate, default 16667: scales how many frames in flight count as a
+				       problem */
 };
 
 struct vsend_callbacks {
@@ -48,7 +49,8 @@ struct vsend_stats {
 	/* since the stats were last read: how long the first packet of a frame waited for the pacer after the frame was
 	 * handed over (sum, count, longest) */
 	uint64_t pace_wait_sum_us, pace_wait_n, pace_wait_max_us;
-	uint64_t pace_debt_max_us; /* the longest the next permitted send time was ahead of the clock when the sender was asked for a packet */
+	uint64_t pace_debt_max_us; /* the longest the next permitted send time was ahead of the clock when the sender
+				      was asked for a packet */
 	unsigned q_normal_max, q_repair_max; /* the most packets waiting, new and repair */
 	/* the phone's own counters since the session began (cumulative, newest report); has_present is false for a
 	 * phone that does not send them */

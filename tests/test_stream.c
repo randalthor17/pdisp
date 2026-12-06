@@ -835,6 +835,43 @@ static void test_late_frames_need_no_keyframe(void)
 	       max_unresolved, asked_while_resolving, asked_when_stalled);
 }
 
+/* A loop that is busy encoding for most of each frame (the daemon: 7.5 ms of 11 ms at 90 Hz) asks the sender for
+ * packets once per frame. The pacer must still deliver its rate: with a catch-up cap of 2 ms it sent 12 packets a pass,
+ * 11 Mbit/s of 60, and the queue grew to 1000 packets (a 250 ms delay). */
+static void test_pacer_with_a_busy_loop(void)
+{
+	printf("  a loop blocked most of each frame still gets the pacer's rate: ");
+	struct vsend_config vc = {.session_id = 0x1234abcd,
+				  .bitrate_kbps = 40000,
+				  .max_bitrate_kbps = 40000,
+				  .min_bitrate_kbps = 1500,
+				  .frame_interval_us = 11111};
+	struct vsend_callbacks vcb = {0};
+	struct vsend *vs = vsend_create(&vc, &vcb);
+	uint8_t data[20000], pk[2048];
+	memset(data, 0x44, sizeof data);
+	uint64_t now = 1000000;
+	size_t worst_queue = 0;
+	for (uint32_t id = 1; id <= 180; id++) { /* 2 s of 20 KB pictures at 90 Hz: 14 Mbit/s offered */
+		CHECK(vsend_submit(vs, id, id == 1 ? PROTO_NO_REF : id - 1, now, id == 1 ? PROTO_VFLAG_IDR : 0, data,
+				   sizeof data, now) == 0);
+		now += 8000; /* the encode: nothing is sent meanwhile */
+		for (int guard = 0; guard < 256;
+		     guard++) { /* the daemon's send step: what is due, at most 256 packets */
+			if (vsend_next_due_us(vs, now) > now)
+				break;
+			if (vsend_next_packet(vs, now, pk, sizeof pk) <= 0)
+				break;
+		}
+		now += 3111;
+		if (vsend_queued_bytes(vs) > worst_queue)
+			worst_queue = vsend_queued_bytes(vs);
+	}
+	vsend_destroy(vs);
+	CHECK(worst_queue < 200000); /* with the old cap it grew past 1 MB */
+	printf("queue never above %zu bytes\n", worst_queue);
+}
+
 static void test_phone_slow(void)
 {
 	printf("  a slow phone is not mistaken for a slow network: ");
@@ -895,6 +932,7 @@ int main(void)
 	test_busy_decoder();
 	test_ack_accounting();
 	test_phone_slow();
+	test_pacer_with_a_busy_loop();
 	test_late_frames_need_no_keyframe();
 	test_light_stream();
 	test_light_stream_loss();

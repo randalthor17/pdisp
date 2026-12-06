@@ -126,8 +126,11 @@ struct vsend *vsend_create(const struct vsend_config *cfg, const struct vsend_ca
 		vs->cfg.frame_interval_us = 16667;
 	if (!vs->cfg.repair_gap_us)
 		vs->cfg.repair_gap_us = 8000;
-	if (!vs->cfg.pace_burst_us)
-		vs->cfg.pace_burst_us = 2000;
+	if (!vs->cfg.pace_burst_us) /* a loop that spends most of each frame encoding sends only once per frame: it must
+				     * get back the credit of the whole frame, or the rate falls to burst / frame
+				     * interval (2 ms of 11 ms at 90 Hz: 11 Mbit/s of a 60 Mbit/s pace, and a queue of
+				     * 1000 packets) */
+		vs->cfg.pace_burst_us = vs->cfg.frame_interval_us > 4000 ? vs->cfg.frame_interval_us / 2 : 2000;
 	if (!vs->cfg.max_resend_bytes)
 		vs->cfg.max_resend_bytes = 64 * 1024;
 	if (!vs->cfg.min_bitrate_kbps)
@@ -228,7 +231,8 @@ int vsend_submit(struct vsend *vs, uint32_t frame_id, uint32_t ref_frame_id, uin
 
 int vsend_next_packet(struct vsend *vs, uint64_t now_us, uint8_t *out, size_t cap)
 {
-	{ /* the state of the pacer, for the daemon's log: how far ahead the next send time is, and how many packets wait */
+	{ /* the state of the pacer, for the daemon's log: how far ahead the next send time is, and how many packets
+	     wait */
 		if (vs->next_send_us > now_us && vs->next_send_us - now_us > vs->st.pace_debt_max_us)
 			vs->st.pace_debt_max_us = vs->next_send_us - now_us;
 		if (vs->normal.count > vs->st.q_normal_max)
