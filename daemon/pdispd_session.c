@@ -75,6 +75,21 @@ static void encode_and_submit(struct pdispd *x, const uint8_t *pixels, int strid
 			      enum pic_kind kind)
 {
 	uint64_t now = net_now_us();
+	/* The compositor can deliver more updates than the stream's refresh rate (124 a second on a 90 Hz output while
+	 * the pointer moves): the phone can show only one per frame interval, so the others would only cost encode time
+	 * and delay the ones that count. Hold a new capture that comes too early; it is encoded at the next slot from
+	 * the then newest screen. */
+	if (kind == PIC_NEW && x->D.refresh_mhz && x->D.last_new_us) {
+		uint64_t interval = 1000000000ull / x->D.refresh_mhz, slack = interval / 10;
+		if (now + slack < x->D.last_new_us + interval) {
+			x->D.frames_coalesced++;
+			x->D.refresh_due_us = x->D.last_new_us + interval;
+			x->D.held_new = true;
+			return;
+		}
+	}
+	if (kind == PIC_NEW)
+		x->D.last_new_us = now;
 	if (vsend_queue_delay_us(x->D.vs) > 20000) { /* the previous frame is still being sent: skip this capture */
 		x->D.frames_skipped++;
 		/* The screen may not change again, and then this was its last image: look at the current screen again
@@ -116,6 +131,7 @@ static void encode_and_submit(struct pdispd *x, const uint8_t *pixels, int strid
 	x->D.iv_conv += p.convert_ms;
 	x->D.iv_enc += p.encode_ms;
 	x->D.iv_n++;
+	x->D.iv_kind[kind]++;
 	{
 		uint64_t ce = net_now_us() - capture_us; /* grab start to encoded: the grab copies the whole picture,
 							    then upload, convert, encode */
@@ -154,6 +170,7 @@ static void encode_and_submit(struct pdispd *x, const uint8_t *pixels, int strid
 	}
 	send_due(x);
 	x->D.refresh_due_us = 0;
+	x->D.held_new = false;
 	if (kind != PIC_REFINE && x->D.dump_path)
 		x->D.dump_due_us = now + 1000000;
 	if (kind == PIC_NEW) { /* the screen changed: if it stops changing, improve the picture a few times */
@@ -813,9 +830,13 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 		if (x->D.refresh_due_us && now >= x->D.refresh_due_us && x->D.streaming &&
 		    vdisplay_current_frame(x->D.vd, &cur) && (unsigned)cur.width == x->D.width &&
 		    (unsigned)cur.height == x->D.height) {
+			const bool held = x->D.held_new;
 			x->D.refresh_due_us = 0;
-			encode_and_submit(x, cur.data, cur.stride, now,
-					  PIC_REPAIR); /* same screen again, predicted from a frame the phone has */
+			x->D.held_new = false;
+			encode_and_submit(
+				x, cur.data, cur.stride, now,
+				held ? PIC_NEW	    /* a capture held back to its frame slot */
+				     : PIC_REPAIR); /* same screen again, predicted from a frame the phone has */
 		}
 		if (x->D.dump_due_us && now >= x->D.dump_due_us && x->D.streaming &&
 		    vdisplay_current_frame(x->D.vd, &cur) && (unsigned)cur.width == x->D.width &&
@@ -886,6 +907,10 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 				    "slowest %.2f ms, largest picture %zu KB",
 				    x->D.iv_n, x->D.iv_up / x->D.iv_n, x->D.iv_conv / x->D.iv_n,
 				    x->D.iv_enc / x->D.iv_n, x->D.iv_max, x->D.iv_max_size / 1024);
+			LOG("pictures this interval: %u new captures, %u repairs, %u refinements; %llu captures held "
+			    "to the next frame interval so far",
+			    x->D.iv_kind[PIC_NEW], x->D.iv_kind[PIC_REPAIR], x->D.iv_kind[PIC_REFINE],
+			    (unsigned long long)x->D.frames_coalesced);
 			LOG("timeline per picture: grab start to encoded avg %.1f max %.1f ms; handed to the sender to "
 			    "first packet sent avg %.1f max %.1f ms (%llu)",
 			    x->D.iv_n ? x->D.iv_cap_enc_sum_us / 1000.0 / x->D.iv_n : 0.0,
@@ -901,6 +926,7 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 			x->D.iv_up = x->D.iv_conv = x->D.iv_enc = x->D.iv_max = 0;
 			x->D.iv_max_size = 0;
 			x->D.iv_n = 0;
+			memset(x->D.iv_kind, 0, sizeof x->D.iv_kind);
 			vsend_reset_report(x->D.vs);
 
 			/* is this rate sustainable? A quiet screen proves nothing; trouble over most of 12 s steps down

@@ -99,11 +99,15 @@ struct daemon {
 	uint64_t ack_deadline_us;
 	bool new_epoch_pending; /* the next frame is the first of a new epoch */
 	bool force_idr;
-	int idr_cause;		 /* why force_idr was set: 1 unresolved frames, 2 the phone asked */
-	uint64_t idr_why[4];	 /* keyframes sent after the first: unresolved frames, asked by the phone, no reference
-				    left, other */
-	uint64_t refresh_due_us; /* re-encode the current screen at this time if nothing new arrived (0 = none) */
-	uint64_t refine_due_us;	 /* when the next refinement of a static screen is due (0 = none) */
+	int idr_cause;	      /* why force_idr was set: 1 unresolved frames, 2 the phone asked */
+	uint64_t idr_why[4];  /* keyframes sent after the first: unresolved frames, asked by the phone, no reference
+				 left, other */
+	uint64_t last_new_us; /* when the last new capture was encoded */
+	bool held_new;	      /* the capture waiting for refresh_due_us was a new one, not a repair */
+	uint64_t frames_coalesced; /* new captures held back to the next frame interval, and encoded then with the
+				      newest screen */
+	uint64_t refresh_due_us;   /* re-encode the current screen at this time if nothing new arrived (0 = none) */
+	uint64_t refine_due_us;	   /* when the next refinement of a static screen is due (0 = none) */
 	uint64_t dump_due_us; /* debug (PDISP_DUMP_FRAME): when to write the captured screen to a file, a second after
 				 it last changed */
 	const char *dump_path;
@@ -121,6 +125,7 @@ struct daemon {
 	double iv_up, iv_conv, iv_enc,
 		iv_max; /* this report interval: summed upload, convert and encode ms, slowest frame */
 	unsigned iv_n;
+	unsigned iv_kind[3]; /* pictures encoded this interval: new capture, repair, refinement */
 	uint64_t t_service_us, t_poll_us, auth_drops;
 	int card_index; /* the evdi card in use, for finding the connector name */
 	int codec;	/* PROTO_CODEC_* the encoder produces; 0 while there is no encoder. Chosen once per session: a

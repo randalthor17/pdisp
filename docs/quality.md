@@ -371,3 +371,10 @@ Decoder, measured on the tablet (no change worth keeping, step 6 of the high-ref
   no difference from the baseline (about 13 ms against 13 ms, run to run spread of 1 to 3 ms). They are vendor-specific, so none is used.
 - A stream with 2 reference pictures instead of 7: no difference either.
 - H.264 against HEVC, still screen: decode 7.8 against 10.8 ms at the median but a worse tail (p95 16.9 against 13.7 ms); not clearly better.
+
+### One new picture per frame interval (Wi-Fi, same session type, 2026-12-06)
+The virtual output ran at 90.001 Hz, yet the compositor delivered about 124 display updates a second while the pointer moved, and every one was encoded.
+The phone can show only one a frame interval, so it skipped about 11 pictures a second (mean over a wiggle run) and the encoder ran at 93% load.
+The daemon now holds a new capture that comes more than a tenth of an interval early and encodes the newest screen at the next slot
+(`frames_coalesced`, logged in `pictures this interval`). Over Wi-Fi: 80 new captures a second, 0.08 skipped a second at the phone, capture to
+screen 27 to 29 ms at p50 and 31 to 41 ms at p95 (35 and 41 to 59 ms before). The stream stayed at 90 Hz.
