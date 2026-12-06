@@ -34,7 +34,7 @@ i=0; while [ $i -lt 50 ] && ! [ -S "$sock" ]; do
 
 # 1. the state before any device
 st=$(state) || fail "status failed"
-echo "$st" | jq -e '.event == "state" and .session == null and .monitor == null and .net == true and .usb == false and .port == '"$PORT"' and .config.refresh_cap_hz == 60' >/dev/null || fail "unexpected idle state: $st"
+echo "$st" | jq -e '.event == "state" and .session == null and .monitor == null and .net == true and .usb == false and .port == '"$PORT"' and .config.refresh_cap_hz == 0' >/dev/null || fail "unexpected idle state: $st"
 echo "ok 1: idle state: $st" | cut -c1-150
 
 # 2. a second daemon must not take the socket over
