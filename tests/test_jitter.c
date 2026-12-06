@@ -1,5 +1,5 @@
-/* The presentation backlog budget (android/app/src/main/cpp/jitter.h): in milliseconds, growing with the measured jitter. */
-#include "../android/app/src/main/cpp/jitter.h"
+/* The presentation backlog budget (proto/jitter.h): in milliseconds, growing with the measured jitter. */
+#include "jitter.h"
 #include <stdio.h>
 #include <stdlib.h>
 
