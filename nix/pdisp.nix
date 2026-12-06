@@ -4,7 +4,7 @@
 
 stdenv.mkDerivation {
   pname = if withGui then "pdisp-full" else "pdisp";
-  version = "0.3.0";
+  version = "0.4.0";
 
   src = lib.fileset.toSource {
     root = ../.;
