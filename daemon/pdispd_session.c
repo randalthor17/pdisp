@@ -49,6 +49,28 @@ enum pic_kind {
 	PIC_REFINE
 }; /* a new capture; the same screen again to repair a loss or a skip; a refinement of a static screen */
 
+/* Send the packets that are due. Called after each encode as well as from the loop: when several display updates are
+ * waiting, the loop encodes them one after another (about 7 ms each) and would otherwise hold the first picture until
+ * the last was encoded, 15 to 25 ms of delay on every pointer movement. */
+static void send_due(struct pdispd *x)
+{
+	uint8_t pkt[2048];
+	if (!x->D.send_peer)
+		return;
+	for (int guard = 0; guard < 256; guard++) {
+		uint64_t now = net_now_us();
+		if (vsend_next_due_us(x->D.vs, now) > now)
+			break;
+		int n = vsend_next_packet(x->D.vs, now, pkt, sizeof pkt);
+		if (n <= 0)
+			break;
+		if (udp_send(x, x->D.send_fd, pkt, (size_t)n, x->D.send_peer) < 0)
+			x->D.send_errors++;
+		else
+			x->D.sent_packets++;
+	}
+}
+
 static void encode_and_submit(struct pdispd *x, const uint8_t *pixels, int stride, uint64_t capture_us,
 			      enum pic_kind kind)
 {
@@ -130,6 +152,7 @@ static void encode_and_submit(struct pdispd *x, const uint8_t *pixels, int strid
 		x->D.submit_failures++;
 		encoder_invalidate_frame(x->D.enc, p.frame_index);
 	}
+	send_due(x);
 	x->D.refresh_due_us = 0;
 	if (kind != PIC_REFINE && x->D.dump_path)
 		x->D.dump_due_us = now + 1000000;
@@ -598,9 +621,12 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 			end = END_STOP;
 			break;
 		}
+		x->D.send_fd = ufd;
+		x->D.send_peer = peer;
 		uint64_t now = net_now_us();
 		if (x->D.iv_pass_start_us && now - x->D.iv_pass_start_us > x->D.iv_loop_max_us)
-			x->D.iv_loop_max_us = now - x->D.iv_pass_start_us; /* the whole pass, the wait in poll included */
+			x->D.iv_loop_max_us =
+				now - x->D.iv_pass_start_us; /* the whole pass, the wait in poll included */
 		x->D.iv_pass_start_us = now;
 		if (atomic_exchange(&x->disconnect_req, 0)) {
 			LOG("a client asked to end the session");
@@ -866,8 +892,10 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 			    x->D.iv_cap_enc_max_us / 1000.0,
 			    st->pace_wait_n ? st->pace_wait_sum_us / 1000.0 / (double)st->pace_wait_n : 0.0,
 			    st->pace_wait_max_us / 1000.0, (unsigned long long)st->pace_wait_n);
-			LOG("sender: pacer ahead by up to %.1f ms, packets waiting up to %u new + %u repair; main loop pass up to %.1f ms (grab and encode %.1f ms of it at most)",
-			    st->pace_debt_max_us / 1000.0, st->q_normal_max, st->q_repair_max, x->D.iv_loop_max_us / 1000.0, x->D.iv_cap_enc_max_us / 1000.0);
+			LOG("sender: pacer ahead by up to %.1f ms, packets waiting up to %u new + %u repair; main loop "
+			    "pass up to %.1f ms (grab and encode %.1f ms of it at most)",
+			    st->pace_debt_max_us / 1000.0, st->q_normal_max, st->q_repair_max,
+			    x->D.iv_loop_max_us / 1000.0, x->D.iv_cap_enc_max_us / 1000.0);
 			x->D.iv_loop_max_us = 0;
 			x->D.iv_cap_enc_sum_us = x->D.iv_cap_enc_max_us = 0;
 			x->D.iv_up = x->D.iv_conv = x->D.iv_enc = x->D.iv_max = 0;
