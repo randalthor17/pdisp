@@ -43,7 +43,7 @@ run_viewer() { # run_viewer <seconds> [extra viewer args]: a phone that offers 6
 
 echo "-- 1. 90 Hz is not sustainable: the daemon steps down and the viewer follows"
 run_viewer 62
-grep -q "SETUP: 2304x1440@90" "$art/viewer.log" || fail "the stream did not start at 90 Hz"
+grep -q "SETUP: .*2304x1440@90" "$art/viewer.log" || fail "the stream did not start at 90 Hz"
 grep -q "trying 60 Hz" "$art/daemon.log" || fail "the daemon never tried 60 Hz"
 grep -q "RECONFIGURE" "$art/viewer.log" || fail "the viewer was not told to reconfigure"
 echo "   ok: $(grep -m1 'trying 60 Hz' "$art/daemon.log" | sed 's/^\[[^]]*\] //')"
@@ -57,7 +57,7 @@ sleep 2 # the daemon ends the session when the viewer leaves
 
 echo "-- 3. the next connection starts at 60 Hz"
 run_viewer 8
-grep -q "SETUP: 2304x1440@60" "$art/viewer.log" || fail "the second connection did not start at 60 Hz"
+grep -q "SETUP: .*2304x1440@60" "$art/viewer.log" || fail "the second connection did not start at 60 Hz"
 grep -q "sustains 60 Hz over the network (found earlier)" "$art/daemon.log" || fail "the daemon did not use the learned rate"
 echo "   ok"
 

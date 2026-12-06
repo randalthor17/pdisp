@@ -13,16 +13,17 @@
 #include <stdint.h>
 
 struct hevc_params {
-	unsigned width;  /* luma samples, multiple of 8 (no conformance window) */
+	unsigned width; /* luma samples, multiple of 8 (no conformance window) */
 	unsigned height;
-	unsigned fps;    /* nominal, for the timing fields */
+	unsigned fps;	    /* nominal, for the timing fields */
 	unsigned level_idc; /* 30 * level: 150 = 5.0, 153 = 5.1, 156 = 5.2 */
-	unsigned dpb_size; /* decoded picture buffer size including the current picture (VPS/SPS max_dec_pic_buffering) */
-	int init_qp;     /* 26 + init_qp_minus26 */
+	unsigned dpb_size;  /* decoded picture buffer size including the current picture (VPS/SPS max_dec_pic_buffering)
+			     */
+	int init_qp;	    /* 26 + init_qp_minus26 */
 	bool full_range;
-	uint8_t colour_primaries;         /* H.273 code points, e.g. 1 = BT.709 */
+	uint8_t colour_primaries;	  /* H.273 code points, e.g. 1 = BT.709 */
 	uint8_t transfer_characteristics; /* 13 = sRGB / IEC 61966-2-1 */
-	uint8_t matrix_coefficients;      /* 1 = BT.709 */
+	uint8_t matrix_coefficients;	  /* 1 = BT.709 */
 };
 
 /* Writes VPS, SPS and PPS as Annex B (4-byte start codes, emulation prevention applied).
@@ -31,8 +32,8 @@ size_t hevc_write_parameter_sets(const struct hevc_params *p, uint8_t *out, size
 
 /* One picture of the reference picture set signalled in a P-slice header. */
 struct hevc_ref {
-	int poc;    /* picture order count of the reference */
-	bool used;  /* used by the current picture; the others are only kept in the decoder's buffer */
+	int poc;   /* picture order count of the reference */
+	bool used; /* used by the current picture; the others are only kept in the decoder's buffer */
 };
 
 /* Writes the slice segment header NAL for a single-slice picture, as Annex B (start code, NAL header, header bits,

@@ -35,12 +35,12 @@ struct vdisplay_frame {
 	const uint8_t *data;
 	int width;
 	int height;
-	int stride; /* bytes per row */
+	int stride;					/* bytes per row */
 	struct vdisplay_rect rects[VDISPLAY_MAX_RECTS]; /* changed regions; evdi reports one bounding box per update */
 	int rect_count;
-	uint64_t seq;       /* 1-based count of frames delivered since open */
-	uint64_t grab_ns;   /* CLOCK_MONOTONIC at the start of the grab */
-	double grab_ms;     /* duration of the grab */
+	uint64_t seq;	  /* 1-based count of frames delivered since open */
+	uint64_t grab_ns; /* CLOCK_MONOTONIC at the start of the grab */
+	double grab_ms;	  /* duration of the grab */
 };
 
 struct vdisplay_events {
@@ -49,7 +49,8 @@ struct vdisplay_events {
 	/* the output was blanked or woken (DPMS), or its CRTC was enabled or disabled */
 	void (*dpms)(int mode, void *user);
 	void (*crtc_state)(int state, void *user);
-	/* the host set the monitor brightness over DDC/CI (for instance ddcutil, or a desktop shell's slider), 0..100 */
+	/* the host set the monitor brightness over DDC/CI (for instance ddcutil, or a desktop shell's slider), 0..100
+	 */
 	void (*brightness)(unsigned percent, void *user);
 	/* a screen update; setting this enables frame capture */
 	void (*frame)(const struct vdisplay_frame *frame, void *user);
@@ -76,8 +77,8 @@ bool vdisplay_is_connected(const struct vdisplay *vd);
 int vdisplay_event_fd(const struct vdisplay *vd);
 void vdisplay_service(struct vdisplay *vd);
 
-/* The most recent screen contents, even if no update is pending (a static screen sends none). Returns false until the first
- * update has been received. The pixels stay valid until the next update is grabbed. `rects` is not filled. */
+/* The most recent screen contents, even if no update is pending (a static screen sends none). Returns false until the
+ * first update has been received. The pixels stay valid until the next update is grabbed. `rects` is not filled. */
 bool vdisplay_current_frame(const struct vdisplay *vd, struct vdisplay_frame *out);
 
 /* Run the event loop once: deliver every update that is ready, then wait up to `timeout_ms` for more events and

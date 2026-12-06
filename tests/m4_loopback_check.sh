@@ -8,6 +8,9 @@
 # MAX_P99_MS (80), MAX_FREEZE_MS (none), MIN_CHECK_PCT (90), MAX_IDR (1), MAX_GIVEN_UP (none),
 # GLASS_MAX_MS (100: the pixel-stamped application-to-decoded latency, p99), EXPECT_OFFSET_US (0) and OFFSET_TOL_US (2000):
 # the clock offset the viewer must estimate, for a viewer run with a skewed clock (extra argument -K).
+# EXPECT_CODEC (hevc or h264) and EXPECT_HZ: the codec and refresh rate the daemon must have chosen (the viewer's -M limits decide them).
+# EXPECT_SIZE (e.g. 1152x720): the daemon runs with a scaled coded picture (PDISP_DAEMON_ARGS="-s 50"). The pixel-exact pattern and stamp checks cannot hold
+# after scaling, so they are skipped; the decoded size, the decode statistics and a snapshot with real content are checked instead.
 set -u
 # PDISP_TEST_SLOW: the run is slowed by sanitizers, so the timing budgets are not checked (what is checked is that nothing breaks)
 if [ -n "${PDISP_TEST_SLOW:-}" ]; then MIN_FPS=1; MAX_P99_MS=100000; GLASS_MAX_MS=100000; MIN_DECODED=1; MAX_IDR=1000; unset MAX_FREEZE_MS MAX_GIVEN_UP; fi
@@ -34,7 +37,8 @@ cleanup() {
 trap cleanup EXIT
 fail() { echo "FAIL: $*"; echo "--- daemon:"; grep -v '^\[libevdi\]\|^libva' "$dlog" | tail -15; echo "--- viewer:"; tail -8 "$vlog"; exit 1; }
 
-"$daemon" -K "$art/pc-id" -P accept -p "$PORT" -t "$SERIAL" -n pdisp-tablet -S 40 >"$dlog" 2>&1 &
+# PDISP_DAEMON_ARGS: extra pdispd options (unquoted words), e.g. "-s 50" for the scaled coded picture
+"$daemon" -K "$art/pc-id" -P accept -p "$PORT" -t "$SERIAL" -n pdisp-tablet -S 40 ${PDISP_DAEMON_ARGS:-} >"$dlog" 2>&1 &
 dpid=$!
 sleep 0.5
 if ! kill -0 "$dpid" 2>/dev/null; then wait "$dpid"; rc=$?; [ "$rc" = 3 ] && skip "no free evdi device"; fail "daemon exited early (rc=$rc)"; fi
@@ -78,6 +82,20 @@ awk -v l="$p99" -v m="${MAX_P99_MS:-80}" 'BEGIN { exit !(l < m) }' || fail "capt
 [ "$idr" -ge 1 ] && [ "$idr" -le "${MAX_IDR:-1}" ] || fail "$idr IDRs decoded (allowed 1 to ${MAX_IDR:-1})"
 [ -z "${MAX_GIVEN_UP:-}" ] || [ "$given" -le "$MAX_GIVEN_UP" ] || fail "gave up on $given frames (allowed $MAX_GIVEN_UP)"
 [ -n "${PDISP_TEST_SLOW:-}" ] || [ "$checks" -ge 5 ] || fail "only $checks periodic pattern checks ran"
+if [ -n "${EXPECT_CODEC:-}" ]; then
+	grep -q "encoder: $EXPECT_CODEC," "$dlog" || fail "the daemon did not use the $EXPECT_CODEC encoder"
+fi
+if [ -n "${EXPECT_HZ:-}" ]; then
+	grep -q "virtual output [0-9]*x[0-9]*@$EXPECT_HZ\\." "$dlog" || fail "the virtual output is not at $EXPECT_HZ Hz"
+fi
+if [ -n "${EXPECT_SIZE:-}" ]; then
+	size=$(echo "$summary" | tr ' ' '\n' | grep "^final_size=" | head -1 | cut -d= -f2)
+	[ "$size" = "$EXPECT_SIZE" ] || fail "the viewer decoded $size, expected $EXPECT_SIZE"
+	grep -q "coded picture $EXPECT_SIZE" "$dlog" || fail "the daemon did not log a coded picture of $EXPECT_SIZE"
+	[ "$(wc -c < "$art/view.png")" -ge 50000 ] || fail "the snapshot is nearly empty (a blank picture compresses to almost nothing)"
+	echo "PASS: scaled coded picture $size, $decoded frames at $fps fps, capture-to-decode p99 ${p99} ms, $idr IDR(s)"
+	exit 0
+fi
 cother=$(val check_other)
 [ "${cother:-0}" = 0 ] || echo "NOTE: $cother of $checks sampled pictures were not the test pattern at all: the desktop was showing something else (niri overview from a stray hot corner, a notification). Decoding is judged on the others."
 if [ "${cother:-0}" != 0 ] && [ "$cbad" != 0 ]; then # the overview's opening and closing animations are partial pictures too

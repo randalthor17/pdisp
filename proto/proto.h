@@ -12,12 +12,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define PROTO_VERSION 1
+#define PROTO_VERSION 2
 #define PROTO_MAX_CTL_PAYLOAD (1u << 20)
 
-#define PROTO_NAME_MAX 64       /* device_name, including the terminating NUL */
+#define PROTO_NAME_MAX 64 /* device_name, including the terminating NUL */
 #define PROTO_VERSION_STR_MAX 32
-#define PROTO_TEXT_MAX 128      /* REJECT and CLOSE text */
+#define PROTO_TEXT_MAX 128 /* REJECT and CLOSE text */
 #define PROTO_MAX_RATES 16
 #define PROTO_MAX_CODECS 8
 #define PROTO_MAX_PARAM_SETS 1024
@@ -32,12 +32,15 @@ enum proto_ctl_type {
 	PROTO_CTL_SETUP = 0x0002,
 	PROTO_CTL_REJECT = 0x0003,
 	PROTO_CTL_READY = 0x0004,
-	PROTO_CTL_HANDSHAKE = 0x0005,        /* one Noise handshake message (the only frames sent before the channel is encrypted) */
-	PROTO_CTL_PAIRING_REQUIRED = 0x0006, /* PC to phone: this phone is not authorised yet; approve it on the PC (compare the codes) */
+	PROTO_CTL_HANDSHAKE =
+		0x0005, /* one Noise handshake message (the only frames sent before the channel is encrypted) */
+	PROTO_CTL_PAIRING_REQUIRED =
+		0x0006, /* PC to phone: this phone is not authorised yet; approve it on the PC (compare the codes) */
 	PROTO_CTL_RECONFIGURE = 0x0010,
 	PROTO_CTL_RECONFIGURE_ACK = 0x0011,
 	PROTO_CTL_DISPLAY_CHANGED = 0x0012,
-	PROTO_CTL_BRIGHTNESS = 0x0013,       /* PC to phone: one byte, the screen brightness 0..100 (the host set it over DDC/CI or pdisp-ctl) */
+	PROTO_CTL_BRIGHTNESS = 0x0013, /* PC to phone: one byte, the screen brightness 0..100 (the host set it over
+					  DDC/CI or pdisp-ctl) */
 	PROTO_CTL_CURSOR_SHAPE = 0x0020,
 	PROTO_CTL_PING = 0x0030,
 	PROTO_CTL_PONG = 0x0031,
@@ -58,6 +61,14 @@ enum { PROTO_CAP_TOUCH = 1, PROTO_CAP_STYLUS = 2, PROTO_CAP_HDR10 = 4, PROTO_CAP
 enum { PROTO_CODEC_HEVC = 1, PROTO_CODEC_AV1 = 2, PROTO_CODEC_HEVC_MAIN10 = 3, PROTO_CODEC_H264 = 4 };
 enum { PROTO_SECURITY_NONE = 0, PROTO_SECURITY_CHACHA20POLY1305 = 1 };
 
+/* A video codec the phone can decode. `max_refresh_mhz` is the highest display rate its decoder holds with this codec
+ * (0: no limit known): the PC picks the codec and the rate together, so a codec that tops out lower on this device
+ * loses to one that reaches the rate asked for. */
+struct proto_codec_offer {
+	uint8_t codec; /* PROTO_CODEC_* */
+	uint32_t max_refresh_mhz;
+};
+
 struct proto_hello {
 	uint16_t proto_min, proto_max;
 	char device_name[PROTO_NAME_MAX];
@@ -67,7 +78,7 @@ struct proto_hello {
 	uint16_t inset_left, inset_top, inset_right, inset_bottom;
 	uint32_t refresh_mhz[PROTO_MAX_RATES];
 	uint8_t n_refresh;
-	uint8_t codecs[PROTO_MAX_CODECS];
+	struct proto_codec_offer codecs[PROTO_MAX_CODECS];
 	uint8_t n_codecs;
 	uint8_t max_touch_points;
 	uint16_t max_udp_payload;
@@ -98,7 +109,8 @@ struct proto_setup {
 };
 
 struct proto_reject {
-	uint16_t reason; /* 1 no common version, 2 not authorised, 3 busy, 4 unsupported display, 5 pairing denied, 6 pairing timed out */
+	uint16_t reason; /* 1 no common version, 2 not authorised, 3 busy, 4 unsupported display, 5 pairing denied, 6
+			    pairing timed out */
 	char text[PROTO_TEXT_MAX];
 };
 
@@ -131,7 +143,8 @@ int proto_token_encode(uint64_t token, uint8_t *out, size_t cap);
 int proto_token_decode(const uint8_t *buf, size_t len, uint64_t *token);
 /* DISPLAY_CHANGED repeats the display fields of HELLO; it uses the HELLO codec. */
 
-/* ---- UDP packets: 16-byte common header, then the payload (the AEAD tag, when used, follows and is not handled here) */
+/* ---- UDP packets: 16-byte common header, then the payload (the AEAD tag, when used, follows and is not handled here)
+ */
 
 enum proto_pkt_type {
 	PROTO_PKT_HELLO_UDP = 0x00,
@@ -165,7 +178,8 @@ struct proto_video_hdr {
 	uint32_t frame_id;
 	uint32_t ref_frame_id;
 	uint64_t capture_us;
-	uint32_t send_us; /* low 32 bits of the sender's clock when this packet left the pacer; the receiver only uses differences */
+	uint32_t send_us; /* low 32 bits of the sender's clock when this packet left the pacer; the receiver only uses
+			     differences */
 	uint32_t frame_bytes;
 	uint8_t epoch;
 	uint8_t block_index, block_count;
@@ -199,9 +213,21 @@ struct proto_feedback {
 	uint32_t recv_kbps;
 	uint32_t jitter_us;
 	uint16_t decode_ms_x10;
+	/* Counted since the session began, so a lost packet loses nothing. Optional on the wire: an older phone stops
+	 * after decode_ms_x10 and both read as 0 with `has_present` false. */
+	bool has_present;
+	uint32_t presented; /* pictures the phone put on the screen */
+	uint32_t dropped;   /* decoded pictures it skipped to catch up with the display */
 };
 
-enum { PROTO_IN_DOWN = 0, PROTO_IN_MOVE = 1, PROTO_IN_UP = 2, PROTO_IN_CANCEL = 3, PROTO_IN_HOVER = 4, PROTO_IN_BUTTON = 5 };
+enum {
+	PROTO_IN_DOWN = 0,
+	PROTO_IN_MOVE = 1,
+	PROTO_IN_UP = 2,
+	PROTO_IN_CANCEL = 3,
+	PROTO_IN_HOVER = 4,
+	PROTO_IN_BUTTON = 5
+};
 enum { PROTO_TOOL_FINGER = 0, PROTO_TOOL_STYLUS = 1, PROTO_TOOL_ERASER = 2 };
 
 struct proto_input_event {

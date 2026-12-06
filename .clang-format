@@ -1,0 +1,23 @@
+# The code is C in the Linux kernel's layout (tabs, braces on their own line for functions only).
+BasedOnStyle: LLVM
+Language: Cpp
+UseTab: Always
+IndentWidth: 8
+TabWidth: 8
+ContinuationIndentWidth: 8
+BreakBeforeBraces: Linux
+ColumnLimit: 120
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortFunctionsOnASingleLine: None
+AllowShortBlocksOnASingleLine: Never
+AllowShortCaseLabelsOnASingleLine: false
+IndentCaseLabels: false
+AlignAfterOpenBracket: Align
+AlignTrailingComments: true
+ReflowComments: true
+SortIncludes: Never
+PointerAlignment: Right
+SpaceBeforeParens: ControlStatements
+BinPackArguments: true
+BinPackParameters: true

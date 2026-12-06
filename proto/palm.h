@@ -1,13 +1,14 @@
-/* Palm rejection for the phone's touches, applied before they are sent (so a resting palm costs no bandwidth and the PC never sees it).
+/* Palm rejection for the phone's touches, applied before they are sent (so a resting palm costs no bandwidth and the PC
+ * never sees it).
  *
  * Rules, in order of importance:
- *  1. the pen wins: when the stylus comes near, every finger already down is cancelled (it is probably the hand holding the pen), and new
- *     fingers are refused while the pen is near and for `pen_grace_us` after it left;
- *  2. a contact the system itself calls a palm (TOOL_TYPE_PALM) or has cancelled (FLAG_CANCELED) is refused, and cancelled if it was already
- *     forwarded;
+ *  1. the pen wins: when the stylus comes near, every finger already down is cancelled (it is probably the hand holding
+ * the pen), and new fingers are refused while the pen is near and for `pen_grace_us` after it left;
+ *  2. a contact the system itself calls a palm (TOOL_TYPE_PALM) or has cancelled (FLAG_CANCELED) is refused, and
+ * cancelled if it was already forwarded;
  *  3. a contact larger than `palm_size_px` is a palm, and so is a finger that grows past it while it moves.
- * A refused contact stays refused until it lifts, even if the pen goes away or it shrinks: a palm does not turn into a finger.
- * The stylus's own events always pass through unchanged.
+ * A refused contact stays refused until it lifts, even if the pen goes away or it shrinks: a palm does not turn into a
+ * finger. The stylus's own events always pass through unchanged.
  */
 #ifndef PDISP_PALM_H
 #define PDISP_PALM_H
@@ -23,9 +24,10 @@ enum { PALM_FLAG_PALM_TOOL = 1, PALM_FLAG_CANCELED = 2 };
 
 struct palm_config {
 	int enabled;
-	unsigned palm_size_px;  /* a contact whose major axis is longer than this is a palm; 0 = no size rule */
-	uint64_t pen_grace_us;  /* fingers stay refused this long after the pen left (default 400 ms) */
-	uint64_t pen_timeout_us; /* the pen counts as gone after this long without any event, in case its leave was missed (default 600 ms) */
+	unsigned palm_size_px;	 /* a contact whose major axis is longer than this is a palm; 0 = no size rule */
+	uint64_t pen_grace_us;	 /* fingers stay refused this long after the pen left (default 400 ms) */
+	uint64_t pen_timeout_us; /* the pen counts as gone after this long without any event, in case its leave was
+				    missed (default 600 ms) */
 };
 
 struct palm_filter {
@@ -46,8 +48,8 @@ struct palm_input {
 };
 
 void palm_init(struct palm_filter *f, const struct palm_config *cfg);
-/* Filters one event. Fills `out` with the events to send, in order (the event itself, and/or cancels for fingers it made suspect),
- * and returns how many. */
+/* Filters one event. Fills `out` with the events to send, in order (the event itself, and/or cancels for fingers it
+ * made suspect), and returns how many. */
 unsigned palm_filter(struct palm_filter *f, const struct palm_input *in, struct proto_input_event out[PALM_MAX_OUT]);
 
 #endif

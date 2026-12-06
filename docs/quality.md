@@ -13,7 +13,7 @@ lower bound on what real text gets. It is not a substitute for looking at a real
 Before: after the screen stopped changing the daemon sent nothing more, so the last picture stayed as the encoder left it, which at the starting rate
 for dense content is poor (**13.5 dB**, visible smearing along strokes). Now, once the screen has not changed for 150 ms, the daemon encodes the same
 screen again up to 40 times (50 ms apart), each a P-frame that improves on the last: minimum QP 4 instead of 10, a budget of 50% of the normal peak
-rate, starting QP 22 (`encoder_set_refine`, `daemon/pdispd.c`). A new capture stops it at once and the next change starts a new round.
+rate, starting QP 22 (`encoder_set_refine`, `daemon/pdispd_session.c`). A new capture stops it at once and the next change starts a new round.
 
 | Setting (text page, loopback) | PSNR after refinement |
 |---|---|
@@ -139,15 +139,27 @@ series only. The 6.6 Mbit/s collapse itself did not happen again in the runs aft
 1. **The PC picks the highest rate the phone offers that is at or below its cap `-R`, default 60.** The default stays 60 because that is the only rate that
    was clean on every link measured: tablet over Wi-Fi 60 Hz clean, 90 Hz about 30 times the repairs and 6 extra keyframes; Pixel over USB 120 Hz works
    but the phone is at its limit (see above and the decode-time rule). `-R 90` or `-R 120` is the user's call.
-2. **The phone only offers rates its decoder can hold** (`limit_rates_to_decoder` in `session.c`, before HELLO): each display rate is tried as the decoder's
-   operating rate with a throwaway decoder, and a rate the vendor refuses is not offered (the lowest always stays). So `-R 120` on the Tab S9 FE, whose
-   decoder refuses 110 and 120, should now give 90 and never a 120 it cannot decode. This replaces the idea of clamping to the display's maximum, because
-   the display and the decoder disagree on that tablet. Checked on the Pixel 8a (both rates kept, 120 chosen with `-R 120`). Not checked on the tablet: it
-   is not on adb, so the new app was not installed there.
-3. Not done: choosing the rate by itself from the link quality (starting at 60 and trying higher), and a per-transport default.
+2. **The phone says what each codec's decoder can hold, and the PC picks the codec and the rate together** (`probe_codec_limits` in `session.c`, `codec_choose` in
+   `daemon/codecs.c`; step 4 of the high-refresh work). Before HELLO the phone tries every display rate as the decoder's operating rate with a throwaway
+   decoder, once for HEVC and once for H.264, and reports the highest rate each holds (the lowest always counts). A vendor refuses an operating rate it
+   cannot reserve (the Tab S9 FE refuses 110 and 120 although its panel runs 120), and that can differ between the codecs. The PC takes, for each codec both
+   sides allow, the highest display rate within the cap, within what the device sustains and within that codec's limit, and uses the codec that reaches the
+   highest one, HEVC on a tie. On the Tab S9 FE and the Pixel 8a today the two codecs have the same limit, so HEVC stays the choice; the logic matters for
+   a device where H.264 holds a rate HEVC does not. The tests: `tests/test_codecs.c` (the rule) and a loopback where the viewer says its HEVC holds 30 Hz and
+   its H.264 60 (`viewer -M`): the daemon picks H.264 at 60. Checked on the Tab S9 FE with a test build (`--es bench probe`, no PC needed): HEVC 90 Hz and H.264 90 Hz, the top of its panel (90, 60 and 30 Hz modes), so
+   it cannot show a difference between the codecs; the Pixel 8a was not probed. Not checked: that the operating-rate refusal really means the decoder cannot
+   sustain the rate (the decode benchmark above suggests it often could).
+3. **The phone shows the panel in the mode that matches the stream** (`RefreshPolicy`, `Session.applyPanelMode`; step 2 of the high-refresh work). Before, the
+   app asked the window for 60 Hz whatever the stream was, which fought the native `ANativeWindow_setFrameRate`. Now, once the PC has chosen a rate (and again
+   after a rate change), the window asks for the display mode with that rate (`preferredDisplayModeId`): the stream's own rate if the panel has it; else the lowest
+   whole multiple (60 on a 120 Hz panel); else the lowest rate above it; else the fastest. Checked on the Tab S9 FE (modes 90, 60 and 30 Hz) over Wi-Fi
+   with a test build: a 90 Hz stream moved the panel from mode 2 (60) to mode 1 (90), and a 60 Hz stream put it back on mode 2; unit tests in
+   `android/app/src/test`. Samsung's *Motion smoothness* setting (Standard against Adaptive) can cap what a window is allowed to request, so a tablet
+   left on Standard may stay at 60 Hz whatever the app asks: switch it to Adaptive for 90 or 120 Hz. That cap was not tested here.
+4. Not done: choosing the rate by itself from the link quality (starting at 60 and trying higher), and a per-transport default.
 
 ## Real text (loopback)
-`tests/m10_real_text_check.sh` (opt-in, `PDISP_TEST_WINDOWS=1`: it opens a kitty window and moves it fullscreen to the virtual output) shows `daemon/pdispd.c`
+`tests/m10_real_text_check.sh` (opt-in, `PDISP_TEST_WINDOWS=1`: it opens a kitty window and moves it fullscreen to the virtual output) shows `daemon/pdispd_session.c`
 in a terminal (font size 11, cursor blink off) at 2304x1440 and compares the viewer's decoded snapshot with the screen as the daemon captured it. The
 daemon writes that reference when `PDISP_DUMP_FRAME=<file.ppm>` is set (a debug aid: the exact frame the encoder was given; the compositor's own screenshot
 was not used because it also overwrites the clipboard).
@@ -176,3 +188,206 @@ Same app build as the Pixel (decode-time report, rate filter, stop fix). The adb
 - 90 Hz over Wi-Fi still costs about ten times the repairs of 60 Hz and an occasional rate dip, but with fewer keyframes than the first measurement (3 against 7).
 - The rate filter did not remove anything on this tablet (its panel stops at 90 and the decoder holds 100), so it is untested where it matters: a phone whose
   display runs faster than its decoder. The Pixel and this tablet both pass everything their panels offer.
+
+## 90 Hz over Wi-Fi, found and fixed (Tab S9 FE, 2026-11-23)
+The tablet could not hold 90 Hz in daily use: sessions started at 90 and fell to 60 within 10 to 20 seconds, and the PC then remembered 60. Measured with the build's own daemon in place of
+the service, over Wi-Fi, with full motion (`pdisp-pattern -a` on the virtual output at scale 1: about 90 new pictures a second) and the status sampled every 2 s. Two causes, both on the PC:
+
+1. **Keyframes forced by late feedback, not by loss** (`vsend_must_idr`). A frame the phone has not resolved holds the "oldest unresolved" mark back, and the phone gives up on a stuck frame after
+   100 ms. The limit was 133 ms, which is 12 frames at 90 Hz (8 at 60 Hz): one slow retransmit or a decoder stall crossed it ("13 frames unresolved, rtt 13 ms: sending an IDR", with `lost 0`).
+   The keyframe is a large burst, which slowed the decoder (decode 17 ms to 56-92 ms), delayed the next feedback and brought another keyframe: five in two seconds, then the rate controller cut the target
+   to 2 Mbit/s, which the governor reads as trouble. Seen over Wi-Fi (idle desktop, right after the start) and over USB (full motion). The budget is now 300 ms (`PDISP_IDR_LIMIT_MS` overrides it).
+2. **The governor counted repair packets as trouble.** At 90 Hz over this Wi-Fi about 11% of the packets are repairs (FEC and retransmits), which crossed the 12% line, although no frame was lost and the
+   queues stayed under 25 ms ("repairs heavy" was the whole reason for the step down). Repairs now count only together with a queue over 40 ms (`docs/lifecycle.md`).
+
+| run (Wi-Fi, 90 Hz, 12 to 40 Mbit/s, full motion) | rate | delivered | keyframes forced | lost | decode / send queue / phone queue |
+|---|---|---|---|---|---|
+| before, 133 ms budget | stepped to 60 Hz after 9 to 18 s, every time (4 sessions) | | 2 to 5 in the first seconds | 0 | decode up to 56-92 ms |
+| 300 ms budget only | 90 Hz for 8 s, then stepped down on "repairs heavy" | 78-79 fps | 0 | 0 | 21-29 / 13-21 / 11-20 ms |
+| 300 ms and repairs only with a queue | **90 Hz for all of 47 s** | 77-83 fps | 0 | 0 | 18-32 / 4-23 / 0-11 ms |
+| the same, default build, 36 s | **90 Hz** | 77-80 fps | 1 (after 5 lost frames, recovered) | 5 | 12-30 / 11-20 / 7-16 ms |
+
+Open: about 10% of the pictures of a 90 Hz source are not delivered (77 to 83 of 90 fps; the daemon counts them as skipped). That is the PC's own pipeline (capture, upload, encode about 7 ms a picture on this GPU)
+or the receive side; the per-stage timing at 90 Hz is the next measurement. Moving the mouse produces updates at the full 90 a second, and was the user's way of making the old build drop.
+
+## Decoder ceiling (decode-only benchmark, Galaxy Tab S9 FE, 2026-11-30)
+
+`tests/bench_decode.sh` feeds a recorded stream to the phone's hardware decoder as fast as it takes it (`android/app/src/main/cpp/bench.c`: no
+network, no pacing, pictures released without rendering) and prints pictures per second, megapixels per second and the time from queueing a picture
+to its output. The app is told what to do by `am start ... --es bench FILE` (`docs/app.md`); a build made with `PDISP_APP_ID_SUFFIX=.test`
+installs beside the release app. Stop `pdispd` and the real app first: the decoder is a limited resource (a second decoder is refused with
+status 1100, insufficient resources), and the daemon's USB mode switches an attached phone to accessory mode, which drops adb.
+
+2304x1440, 10 s per run, every number a single run:
+
+| recording | codec | operating rate | pictures/s | MP/s | queue to output ms (p50 / p99) |
+|---|---|---|---|---|---|
+| real content, about 40 KB a picture | HEVC | none / 90 / 100 | 343 / 341 / 342 | 1136 / 1132 / 1134 | 13.2 / 17.3 |
+| real content, about 40 KB a picture | H.264 | none | 316 | 1047 | 13.8 / 19.1 |
+| real content, about 40 KB a picture | H.264 | 90 | 295 | 980 | 14.3 / 31.6 |
+| real content, about 40 KB a picture | H.264 | 100 | 211 | 701 | 20.6 / 37.0 |
+| synthetic scroll (`enc_synth -m`), about 12 KB a picture | HEVC | none / 90 / 100 | 278 / 278 / 277 | 921 / 921 / 920 | 15.4 / 24 |
+| synthetic scroll, about 3 KB a picture | H.264 | none / 90 / 100 | 187 / 205 / 205 | 622 / 679 / 679 | 21.4 / 23 |
+
+- **Operating rates 110 and 120 are refused** by this decoder (the run falls back to no rate), 90 and 100 are accepted: the same as the session's
+  ladder found earlier.
+- **The decoder is not what limits 90 or 120 Hz here.** A stream at 100 Hz needs about 330 MP/s; the decoder delivers about 1100 MP/s of HEVC
+  and about 1000 of H.264 on real content, three times as much. The limit is therefore somewhere else: presenting pictures on the display
+  (`releaseOutputBufferAtTime` and the panel's refresh mode), the network, or the PC. Step 2 and the later steps start there.
+- H.264 with operating rate 100 was slower than with none (211 against 316 pictures/s) in this one run; not repeated, and HEVC does not show it.
+- Caveats: one device, one run each, content that is easier than the worst case (a full-screen change at a high bitrate decodes slower), and
+  nothing here includes drawing the pictures.
+
+### Pixel 8a (Android 17, same method, real content at about 30 to 40 KB a picture)
+
+| size | codec | operating rate | pictures/s | MP/s | queue to output ms (p50 / p99) |
+|---|---|---|---|---|---|
+| 2400x1080 (its panel) | HEVC | none | 466 | 1207 | 9.4 / 19.7 |
+| 2400x1080 | HEVC | 90 | 292 | 756 | 14.1 / 37.9 |
+| 2400x1080 | HEVC | 120 | 276 | 715 | 15.2 / 46.4 |
+| 2400x1080 | H.264 | none | 385 | 998 | 11.0 / 28.7 |
+| 2400x1080 | H.264 | 90 | 255 | 660 | 16.6 / 30.8 |
+| 2400x1080 | H.264 | 120 | 298 | 772 | 13.9 / 33.5 |
+| 2304x1440 | HEVC | none / 90 / 120 | 340 / 257 / 291 | 1127 / 853 / 966 | 12.6 / 34.1 (none) |
+| 2304x1440 | H.264 | none / 90 / 120 | 343 / 272 / 258 | 1138 / 904 / 855 | 12.7 / 21.6 (none) |
+
+- It accepts every operating rate up to 120 and delivers 2 to 4 times the 120 Hz need (a 120 Hz stream of 2400x1080 needs about 311 MP/s) in the worst row, so
+  the decoder does not limit 120 Hz on this phone either.
+- Asking for an operating rate made it slower in every row (about 260 to 300 pictures/s against 340 to 466 with none): the rate lets the decoder clock
+  itself down to what it was told it needs. Throughput stays well above the need, so it only matters for latency (p50 14 to 17 ms with a rate, 9 to 13 without).
+  Whether the lower clock costs latency in the live session is not measured here.
+
+## Coded picture size (step 3 of the high-refresh work)
+
+The virtual output keeps the phone's native size, but the picture that is encoded and sent can be smaller: `pdispd -s PERCENT` (25 to 100, default 100) or
+`pdisp set coded_scale_percent N` (used from the next session). The encoder's colour conversion (VAAPI VPP, high-quality scaling) scales the capture to
+the coded size, and the phone stretches the decoded picture over its screen, so nothing else changes: touch coordinates are fractions of the screen, and the
+SETUP and RECONFIGURE messages already carry the stream size apart from the display size. 83% of 2304x1440 is 1912x1192, 50% is 1152x720; each side is a
+multiple of 8 and at least 64 (`daemon/codedsize.c`).
+
+- **Why it is a setting and not picked automatically.** The decoder ceilings above (about 1.1 GP/s on both devices, a 100 Hz stream of 2304x1440 needs
+  0.33) leave no reason to reduce the size for the decoder, so the default stays native. A smaller picture saves encode time and bitrate when the link or
+  the PC is the limit (text is the first thing to soften).
+- **Checked:** `tests/test_codedsize.c` (the sizes), and the loopback through the real pipeline at 50% (meson test "m4 loopback ... coded picture at 50
+  percent"): the viewer decodes 1152x720 at 58 fps with one keyframe, and the picture is the whole desktop at half size. The pixel-exact pattern and stamp
+  checks of the normal loopback cannot hold after scaling and are skipped in that variant. Not done: the tray app has no control for it yet, and the
+  picture quality and encode time at 90 or 120 Hz were not measured on a phone.
+
+## Auto refresh rate, and the pointer-wiggle case (Tab S9 FE over Wi-Fi, real session, 2026-11-30)
+
+Step 5 of the high-refresh work: the default cap is now auto (the device's best rate, 90 Hz on this tablet), with the governor stepping down and a slow
+upward probe (`docs/lifecycle.md`). A real session with a test build (own config directory, a throwaway daemon, the live niri session) showed three things.
+
+1. **The target bitrate collapsed whenever the pointer moved on a still screen, and the governor then called 90 Hz a failure.** The pointer makes a stream of tiny
+   pictures at the full 90 a second. Wi-Fi delay rose (the phone reported 70 to 200 ms), the controller counted that as congestion and cut the target by up to
+   40% every 100 ms, and capped it at 85% of the phone's receive rate, which for tiny pictures is 0.6 Mbit/s: 40 fell to the 2 Mbit/s floor within two seconds
+   while the daemon was sending about 1. `low_rate` (target under 6 Mbit/s) then marked the ticks bad and 90 Hz was dropped to 60.
+   Fixed in `proto/vsend.c`: the sender measures what it really puts on the link (`vsend_sent_kbps`, shown in the daemon log as "sending N"), and a cut for delay
+   or loss needs that to be at least a third of the target and to have lasted 3 seconds (the first seconds of a load are a wake-up: keyframes and late frames).
+   Tested in `tests/test_stream.c`. After the fix the target stayed at 40 Mbit/s through the whole wiggle.
+2. **The governor excuses the wake-up.** The first three busy ticks after a nearly still stretch (under 35% of the frames the rate would give), after the
+   session starts and after a reconfiguration prove nothing and are skipped (`ratestep_tick`, tested). Decisions take up to 6 s longer after those events.
+3. **What is left is real: 90 Hz with the pointer moving does not hold on this tablet over this Wi-Fi.** In the run after the fixes, 14 s of wiggling gave 223 lost
+   frames, 24 keyframes, the phone's one-way delay at 115 to 217 ms and decode up to 65 ms while the daemon sent 2 to 15 Mbit/s; the governor then stepped down
+   to 60 Hz, where the same wiggling was clean (0 lost, 3 ms). The full-motion pattern at 90 Hz is clean on the same link (35 Mbit/s of steady traffic, see
+   above), so the link can carry the rate; what differs is sparse traffic at 90 pictures a second. Suspects, not tested: the tablet's Wi-Fi radio or CPU
+   dropping into idle states between sparse packets, and the keyframes that follow the first losses adding bursts. Not tried: the same wiggle over USB, or with
+   a steady filler stream to keep the radio busy.
+
+### The 90 Hz pointer case: what was ruled out (same session series, 2026-12-01)
+
+The fixes above stopped the bitrate collapse and made the step-down fast (about 3 s after the pointer starts moving, instead of 15 s), but 90 Hz with the pointer
+moving after a still stretch still fails on this tablet over this Wi-Fi. Measured so far, all with real sessions and the pointer wiggled by hand after about
+25 s of a still screen:
+
+| tried | result |
+|---|---|
+| the tablet's decoder alone (paced decode benchmark: trickle then 90 pictures/s, both codecs, with and without the operating rate) | latency 10 to 16 ms; one run in about nine showed a 50 to 180 ms stall that did not repeat. Not a systematic cause |
+| the phone's receive loop (new `SOCKWAIT` and `SLOWEST PASS` log lines: kernel receive timestamps, time per pass split by section) | before the step-down the loop's slowest pass was under 60 ms and datagrams waited under 30 ms in the socket buffer. The 250 to 310 ms passes in the logs are the step-down itself (`RECONFIGURE` reopens the decoder) |
+| static refinement (`-F 0`) | fails the same way |
+| a keepalive every 5 ms while the screen is still (`PDISP_KEEPALIVE_MS=5`) | fails the same way |
+| 60 Hz from a cold start | the same wake-up glitch (24 frames lost, 80 ms delay) but it stays short: no keyframe storm, no step-down, clean in about 6 s |
+
+What the logs show at the start of the wiggle at 90 Hz: the PC sends 12 to 17 Mbit/s for the first 2 s (the still screen was at 0.3), the phone's one-way
+delay goes to 60 to 100 ms and then 200 to 360 ms, 25 to 55 frames are lost per 2 s, and the PC forces keyframes (254 KB each; 7 of 9 forced by its own
+"too many unresolved frames" rule, none asked for by the phone), which makes it worse. Steady full-motion traffic at 90 Hz on the same link is clean, and so is a
+steady wiggle after the fall back to 60 Hz. The leading explanation, not proven: the Wi-Fi link (or the tablet's radio) copes badly with a sudden jump in
+load after being idle, and 90 Hz puts enough frames in flight during that delay to turn a short glitch into a cascade. Not tried: the same case over USB (no
+radio), a ramping pacer that spreads the first burst, smaller keyframes (VBV), and the test with a different access point or band.
+
+The phone's diagnostics stay in the app: `SOCKWAIT`, `SLOWEST PASS` and its `where:` line are in the 5-second log (tag `pdisp`); the daemon logs the cause of each
+keyframe, the largest picture per interval and the rate it really sends. `tests/bench_decode.sh` and the `--es bench` extras (`docs/app.md`) reproduce the decoder
+runs.
+
+### The 90 Hz pointer case over USB, and what it showed (2026-12-01)
+
+The same wiggle after a still stretch fails over the USB cable too, so it is not the Wi-Fi. That moved the search to the tablet. Findings, each from a real
+run with the pointer wiggled by hand:
+
+- **The phone's receive thread stalls at the onset.** Over USB the slowest pass of the loop was 196 to 203 ms, with 178 to 185 ms of it inside `decode_cb`
+  handling 36 to 39 frames at once, about 5 ms a frame. The split of a slow pass (105 ms, 17 frames): `queueInputBuffer` 36 ms, asking for a buffer 10 ms, copying
+  7 ms, `drain_output` 46 ms, the decoder never busy. Each call into the codec is IPC to the codec service and costs about 5 ms a frame right after the tablet
+  has been idle (0.3 ms is normal), even in calm passes at 60 Hz `queueInputBuffer` costs 2 to 5 ms. At 90 Hz that is half of the thread's time before
+  anything goes wrong. Frames that wait past the 100 ms give-up time are counted lost.
+- **The PC made it worse with keyframes.** A keyframe is 254 KB and took the tablet 60 to 80 ms to decode (six frames at 90 Hz). The PC forced one when more than
+  about 27 frames were unresolved, which is what lateness looks like, so lateness was answered with the one picture that adds the most (idr 1 to 15 within 8 s).
+  `vsend_must_idr` now asks only when the receiver has stopped resolving frames for 250 ms (`resolve_progress_us`; `tests/test_stream.c`,
+  "late frames are not answered with a keyframe"). Over USB the keyframes forced by unresolved frames dropped from 9 to 0 in a 12 s run.
+- **Changes made on the phone.** `decode_cb` no longer waits for a decoder input buffer: it returns `VRECV_DECODE_BUSY` and the receiver keeps the frame, in
+  order, and offers it again on its next tick (`proto/vrecv.c`, tested with a decoder that takes one frame per 6 ms, also with 2% loss). The receive thread runs
+  at nice -8 and has an ADPF performance hint session. Together they removed the stall from the first 2 s of the wiggle (lost 0 and a delay of 10 to 20 ms in
+  the first ticks, where it was 19 lost and 266 ms).
+- **Still failing.** After those first ticks the stream falls behind again (lost 33 to 69 per 2 s, the phone's delay about 125 ms, 52 to 66 pictures a second
+  presented with about 30 a second dropped "to catch up"), and the daemon steps down to 60 Hz about 3 to 6 s after the pointer starts moving.
+- **Ruled out in this round:** the panel (SurfaceFlinger's active mode stayed at 90 Hz for the whole wiggle and changed to 60 only after the step-down), the radio
+  (same failure over USB), refinement, keepalive traffic, the decoder's throughput.
+
+So 90 Hz holds under sustained motion and with a steady pointer, and falls back to 60 Hz within seconds when the pointer starts moving after a still screen on this
+tablet. The remaining suspect is the phone's per-frame cost of feeding the codec (about 5 ms) on a thread that is also receiving and acknowledging; the next step
+would be to move the codec feeding and draining to its own thread so that receiving and feedback never wait on codec IPC. Not done.
+
+## Where the delay of a pointer movement went, and what fixed it (Tab S9 FE, USB and Wi-Fi, 2026-12-06)
+Wiggling the pointer after a still screen at 90 Hz. The phone's `LATENCY` line (capture to the screen) is the figure that matches what a hand feels.
+
+| | capture to screen p50 / p95 |
+|---|---|
+| before | about 80 / 170 to 200 ms |
+| after the two sender fixes, USB | 38 / 59 ms |
+| after the two sender fixes, Wi-Fi | 35 / 41 to 59 ms (still screen: 27 ms) |
+
+Both causes were in the PC's sending, not in the link or the phone:
+- The pacer's catch-up credit was a fixed 2 ms. The daemon loop spends about 7.5 ms of each 11 ms frame encoding and sends once a frame, so each pass
+  sent about 12 packets (11 Mbit/s of a 60 Mbit/s pace). A queue of 1000 packets built up and the first packet of a picture left 100 to 450 ms after it was
+  handed over. The credit is now half a frame interval (a whole interval made bursts the controller read as delay). `test_pacer_with_a_busy_loop`
+  reproduces it: the queue reached 1.35 MB with the old cap.
+- With several display updates waiting, the loop encoded all of them before it sent anything, so the first picture waited for the encodes of the
+  others (15 to 25 ms). Each picture's packets now go out right after its encode (`send_due`).
+
+What is left of the 38 ms: encode about 7.5 ms, sender wait about 8, link 1 to 4, decoder 12 to 17 ms and the wait for the next screen refresh (up to 11 ms at 90 Hz).
+
+Decoder, measured on the tablet (no change worth keeping, step 6 of the high-refresh work):
+- Decode latency barely follows the picture size (14.1 ms at 100%, 12.5 ms at 75%): most of it is the decoder's own pipeline depth.
+- Vendor keys the decoder lists (`display-delay`, `dpb-num`, `extra-buffer-num`, `reorder-timestamp`, `decode-order`), each tried alone in the paced decode benchmark:
+  no difference from the baseline (about 13 ms against 13 ms, run to run spread of 1 to 3 ms). They are vendor-specific, so none is used.
+- A stream with 2 reference pictures instead of 7: no difference either.
+- H.264 against HEVC, still screen: decode 7.8 against 10.8 ms at the median but a worse tail (p95 16.9 against 13.7 ms); not clearly better.
+
+### One new picture per frame interval (Wi-Fi, same session type, 2026-12-06)
+The virtual output ran at 90.001 Hz, yet the compositor delivered about 124 display updates a second while the pointer moved, and every one was encoded.
+The phone can show only one a frame interval, so it skipped about 11 pictures a second (mean over a wiggle run) and the encoder ran at 93% load.
+The daemon now holds a new capture that comes more than a tenth of an interval early and encodes the newest screen at the next slot
+(`frames_coalesced`, logged in `pictures this interval`). Over Wi-Fi: 80 new captures a second, 0.08 skipped a second at the phone, capture to
+screen 27 to 29 ms at p50 and 31 to 41 ms at p95 (35 and 41 to 59 ms before). The stream stayed at 90 Hz.
+
+### Time-based backlog on the phone (step 7, Wi-Fi wiggle, 2026-12-06)
+Pictures out of the decoder each get the next slot on the presentation grid; when the grid is more than a budget behind, the oldest are dropped. The budget was
+1.5 frame intervals, which is 12.5 ms at 120 Hz and so shorter than the 20 to 35 ms spread of arrival times seen on Wi-Fi. It is now a time:
+1.5 intervals plus twice the measured spread of the gaps between pictures, at most 40 ms (`android/app/src/main/cpp/jitter.h`, `tests/test_jitter.c`).
+The budget only matters after a burst, never in steady state, so it costs no latency when the link is calm. Measured at 90 Hz over Wi-Fi it changes nothing
+(0.06 pictures a second skipped, capture to screen 28 ms at p50 and 36 ms or less at p95); the case it is for, 120 Hz on Wi-Fi, is not measured yet.
+
+### 120 Hz on the Pixel 8a over USB (2026-12-06)
+The probe finds HEVC and H.264 both holding 120 Hz; the session ran at 1080x2400@120 without a step-down during a pointer wiggle. Capture to screen:
+18 to 19 ms at p50, 25 ms or less at p95 (still screen 18 ms). The daemon cost 5% of a core. Finding: the first version of the one-picture-per-interval limit held
+early captures but woke the loop only at the next display update or after a rounded-up millisecond, so the phone showed 92 pictures a second of 120 and then
+108. The loop now waits with `ppoll` to the microsecond for the due time of a held capture or a packet (`refresh_due_us`, the pacer's due time): the phone shows 118 a second.

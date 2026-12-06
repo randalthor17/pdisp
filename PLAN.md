@@ -24,7 +24,7 @@ Pipeline: virtual output (kernel) -> capture -> encode -> transport -> Android d
 5. **Protocol**: versioned handshake (min and max version, capability flags, extensible fields), then video, input, cursor, feedback and heartbeat messages. The phone reports resolution, density (for physical size in the EDID), orientation, safe-area insets, supported refresh rates, supported codecs, color capabilities (wide gamut, HDR types), and touch and stylus capability. The PC replies with the chosen mode and the parameter sets. Loss handling, all verified or designed in M0 and `docs/spikes/m0-loss-resilience.md`:
    - Video is split into packets of at most about 1200 bytes, with per-frame Reed-Solomon FEC (adaptive, roughly 10 to 20%), NACK retransmission for what FEC cannot repair, and paced sending.
    - Every video packet carries the frame id, the id of the frame it predicts from (or IDR), and the capture timestamp. The receiver feeds the decoder only frames whose reference it holds, and shows the last good picture otherwise (a short freeze, never garbage).
-   - The receiver acknowledges frames. On loss the encoder predicts from the newest frame the receiver has (reference invalidation, implemented in `daemon/encoder.c`: bit-exact recovery without an IDR for up to 5 lost frames, an IDR beyond that, with the keyframe cost bounded by the small VBV buffer).
+   - The receiver acknowledges frames. On loss the encoder predicts from the newest frame the receiver has (reference invalidation, implemented in `daemon/encoder.c`, shared by both codecs: bit-exact recovery without an IDR for up to 5 lost frames, an IDR beyond that, with the keyframe cost bounded by the small VBV buffer).
    - When the screen goes static the sender still sends a periodic keepalive carrying the latest frame id, so a lost final frame is noticed and repaired.
    - The receiver reports loss and delay trend about every 100 ms; the sender lowers the encoder bitrate and skips frames before encoding when its queue backs up. Latency stays bounded.
    - Input travels on its own UDP flow as pointer state (not deltas), repeated until acknowledged.
@@ -110,7 +110,11 @@ Later: other compositors (sway, KDE, GNOME), audio, clipboard, multiple phones.
 
 ## Repository layout (proposed)
 
-- `daemon/`: virtual output, capture, encode, transport, session.
+- `daemon/`: virtual output, capture, encode, transport, session. The daemon's parts:
+  - `pdispd.c`: `main` and the options. `pdispd.h`: `struct pdispd` (all the daemon's state, passed to every function) and the shared prototypes.
+  - `pdispd_session.c` (the session loop: handshake, frames, input, renegotiation, the grace period), `pdispd_mode.c` (mode choice, bringing the virtual output, encoder and sender up), `pdispd_pairing.c`, `pdispd_rates.c` (learned refresh rates), `pdispd_settings.c` (the settings file and `set`), `pdispd_control.c` (what the control socket shows and does), `pdispd_input.c` (touchscreen and pen).
+  - `encoder.c`: the VA-API pipeline and the reference bookkeeping, shared by the codecs. `encoder_hevc.c` and `encoder_h264.c` are backends behind `struct encoder_backend` (`encoder_internal.h`); a new codec is a new backend. The parameter sets and slice headers are `hevc_headers.c` and `h264_headers.c`.
+  - `.clang-format` holds the style (kernel layout, 120 columns); format with `clang-format -i`.
 - `proto/`: shared wire format definitions and tests.
 - `android/`: Kotlin app.
 - `tools/`: desktop test client, latency harness, EDID tools.

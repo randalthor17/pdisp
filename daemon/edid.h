@@ -14,17 +14,17 @@
 #define EDID_TEXT_MAX 13 /* name and serial text descriptors hold 13 characters */
 
 struct edid_params {
-	unsigned width;        /* active pixels, 64..4095 */
-	unsigned height;       /* active lines, 64..4095 */
-	unsigned refresh_mhz;  /* e.g. 60000, 90000, 119880 */
-	unsigned mm_width;     /* physical size in mm, 10..2550 */
+	unsigned width;	      /* active pixels, 64..4095 */
+	unsigned height;      /* active lines, 64..4095 */
+	unsigned refresh_mhz; /* e.g. 60000, 90000, 119880 */
+	unsigned mm_width;    /* physical size in mm, 10..2550 */
 	unsigned mm_height;
-	char pnp_id[4];        /* 3 uppercase letters (unregistered IDs are fine for a private product) */
+	char pnp_id[4]; /* 3 uppercase letters (unregistered IDs are fine for a private product) */
 	uint16_t product_code;
-	uint32_t serial;       /* binary serial, little-endian in the header */
-	char name[EDID_TEXT_MAX + 1];        /* printable ASCII, 1..13 characters */
+	uint32_t serial;		     /* binary serial, little-endian in the header */
+	char name[EDID_TEXT_MAX + 1];	     /* printable ASCII, 1..13 characters */
 	char serial_text[EDID_TEXT_MAX + 1]; /* printable ASCII, 1..13 characters */
-	unsigned year;         /* year of manufacture, 1990..2245 */
+	unsigned year;			     /* year of manufacture, 1990..2245 */
 };
 
 /* The timing chosen for a mode, exposed so tests and the daemon can log it. */

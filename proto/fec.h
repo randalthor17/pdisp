@@ -18,10 +18,10 @@
  * Returns 0, or -EINVAL for bad arguments. */
 int fec_encode_shard(unsigned k, unsigned index, const uint8_t *const data[], size_t len, uint8_t *out);
 
-/* Reconstructs the missing data shards. `shards[i]` for 0 <= i < n is shard i's buffer and `present[i]` tells whether it
- * holds received data. Every `shards[i]` with i < k must be a writable buffer of `len` bytes (missing data shards are
- * filled in place); parity shards are only read, and missing ones need no buffer. Returns 0 on success (including when
- * nothing is missing), -ENODATA if fewer than k shards are present, -EINVAL for bad arguments. */
+/* Reconstructs the missing data shards. `shards[i]` for 0 <= i < n is shard i's buffer and `present[i]` tells whether
+ * it holds received data. Every `shards[i]` with i < k must be a writable buffer of `len` bytes (missing data shards
+ * are filled in place); parity shards are only read, and missing ones need no buffer. Returns 0 on success (including
+ * when nothing is missing), -ENODATA if fewer than k shards are present, -EINVAL for bad arguments. */
 int fec_reconstruct(unsigned k, unsigned n, uint8_t *const shards[], const bool present[], size_t len);
 
 #endif

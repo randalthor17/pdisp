@@ -89,7 +89,7 @@ lost packet (83% "loss" in a reproduction), and the sender's rule "above 20% los
 except one 12 s dip that matched a real 31 ms delay spike.
 
 The daemon's stats line now also shows the worst queue delay, decode time and lowest receive rate the phone reported in the interval
-(`phone: queue ... decode ... recv >= ...`). The phone never fills in `decode_ms` yet (always 0.0).
+(`phone: queue ... decode ... recv >= ...`). The phone reports `decode_ms` (see `docs/quality.md`) and, since step 1 of the high-refresh work, the pictures it shows and skips (`docs/protocol.md`).
 
 Still open on the tablet: the decoder's periodic 100+ ms stalls (not the cause of the collapse above), and a hang reported with the S Pen side
 button (docs/touch.md).

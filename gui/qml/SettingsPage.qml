@@ -28,9 +28,9 @@ Page {
     component Divider: Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.outlineVariant }
 
     function rates() {
-        var base = [30, 60, 90, 120, 144], cur = cfg.refresh_cap_hz
+        var base = [0, 30, 60, 90, 120, 144], cur = cfg.refresh_cap_hz
         if (cur !== undefined && base.indexOf(cur) < 0) { base.push(cur); base.sort(function(a, b) { return a - b }) }
-        return base.map(function(v) { return { "label": v + " Hz", "value": v } })
+        return base.map(function(v) { return { "label": v === 0 ? "Auto" : v + " Hz", "value": v } })
     }
 
     MText { text: "Picture"; kind: "title"; scale: "m"; color: Theme.primary; Layout.topMargin: Theme.s2 }
@@ -40,7 +40,7 @@ Page {
         opacity: page.online ? 1 : 0.5
         Setting {
             headline: "Highest refresh rate"
-            supporting: "The most the PC will ask for. It starts at the best rate the device offers under this and steps down by itself if the device cannot keep up, then remembers the rate that worked. Setting this starts that search again."
+            supporting: "The most the PC will ask for. Auto (the default) has no limit: it starts at the best rate the device offers and steps down by itself if the device cannot keep up, remembers the rate that worked, and tries one step up again after ten stable minutes. A fixed rate is a ceiling for that search. Changing this starts the search again."
             MSegmented { model: page.rates(); current: page.cfg.refresh_cap_hz; onPicked: function(v) { Backend.setConfig("refresh_cap_hz", v) } }
         }
         Divider {}

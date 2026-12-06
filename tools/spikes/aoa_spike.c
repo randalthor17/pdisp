@@ -20,7 +20,8 @@ static int send_str(libusb_device_handle *h, int idx, const char *s)
 static void dump_endpoints(libusb_device *dev)
 {
 	struct libusb_config_descriptor *cfg;
-	if (libusb_get_active_config_descriptor(dev, &cfg)) return;
+	if (libusb_get_active_config_descriptor(dev, &cfg))
+		return;
 	for (int i = 0; i < cfg->bNumInterfaces; i++)
 		for (int a = 0; a < cfg->interface[i].num_altsetting; a++) {
 			const struct libusb_interface_descriptor *d = &cfg->interface[i].altsetting[a];
@@ -28,7 +29,8 @@ static void dump_endpoints(libusb_device *dev)
 			       d->bInterfaceClass, d->bInterfaceSubClass, d->bInterfaceProtocol, d->bNumEndpoints);
 			for (int e = 0; e < d->bNumEndpoints; e++)
 				printf("    ep 0x%02x %s maxpacket=%d\n", d->endpoint[e].bEndpointAddress,
-				       (d->endpoint[e].bmAttributes & 3) == 2 ? "bulk" : "other", d->endpoint[e].wMaxPacketSize);
+				       (d->endpoint[e].bmAttributes & 3) == 2 ? "bulk" : "other",
+				       d->endpoint[e].wMaxPacketSize);
 		}
 	libusb_free_config_descriptor(cfg);
 }
@@ -44,17 +46,28 @@ int main(int argc, char **argv)
 	for (ssize_t i = 0; i < n; i++) {
 		struct libusb_device_descriptor dd;
 		libusb_get_device_descriptor(list[i], &dd);
-		if (want_vid && dd.idVendor != want_vid) continue;
-		if (!want_vid && (dd.bDeviceClass == LIBUSB_CLASS_HUB)) continue;
+		if (want_vid && dd.idVendor != want_vid)
+			continue;
+		if (!want_vid && (dd.bDeviceClass == LIBUSB_CLASS_HUB))
+			continue;
 		libusb_device_handle *t;
-		if (libusb_open(list[i], &t)) continue;
-		unsigned char ver[2] = { 0, 0 };
-		int r = libusb_control_transfer(t, LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_ENDPOINT_IN, AOA_GET_PROTOCOL, 0, 0, ver, 2, 1000);
-		printf("%04x:%04x GET_PROTOCOL -> %d, version %d\n", dd.idVendor, dd.idProduct, r, r == 2 ? ver[0] | ver[1] << 8 : -1);
-		if (r == 2 && (ver[0] | ver[1] << 8) >= 1) { h = t; break; }
+		if (libusb_open(list[i], &t))
+			continue;
+		unsigned char ver[2] = {0, 0};
+		int r = libusb_control_transfer(t, LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_ENDPOINT_IN, AOA_GET_PROTOCOL, 0,
+						0, ver, 2, 1000);
+		printf("%04x:%04x GET_PROTOCOL -> %d, version %d\n", dd.idVendor, dd.idProduct, r,
+		       r == 2 ? ver[0] | ver[1] << 8 : -1);
+		if (r == 2 && (ver[0] | ver[1] << 8) >= 1) {
+			h = t;
+			break;
+		}
 		libusb_close(t);
 	}
-	if (!h) { printf("no AOA-capable device found\n"); return 1; }
+	if (!h) {
+		printf("no AOA-capable device found\n");
+		return 1;
+	}
 
 	send_str(h, 0, "pdisp");
 	send_str(h, 1, "pdisp-spike");
@@ -62,7 +75,8 @@ int main(int argc, char **argv)
 	send_str(h, 3, "0.0");
 	send_str(h, 4, "https://example.invalid/pdisp");
 	send_str(h, 5, "0");
-	int r = libusb_control_transfer(h, LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_ENDPOINT_OUT, AOA_START, 0, 0, NULL, 0, 1000);
+	int r = libusb_control_transfer(h, LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_ENDPOINT_OUT, AOA_START, 0, 0, NULL, 0,
+					1000);
 	printf("START -> %d (%s)\n", r, r < 0 ? libusb_error_name(r) : "ok");
 	libusb_close(h);
 
@@ -75,8 +89,8 @@ int main(int argc, char **argv)
 			struct libusb_device_descriptor dd;
 			libusb_get_device_descriptor(l2[i], &dd);
 			if (dd.idVendor == 0x18d1 && (dd.idProduct & 0xFFF0) == 0x2D00) {
-				printf("re-enumerated as %04x:%04x after %d ms, speed=%d\n", dd.idVendor, dd.idProduct, (t + 1) * 100,
-				       libusb_get_device_speed(l2[i]));
+				printf("re-enumerated as %04x:%04x after %d ms, speed=%d\n", dd.idVendor, dd.idProduct,
+				       (t + 1) * 100, libusb_get_device_speed(l2[i]));
 				dump_endpoints(l2[i]);
 				libusb_free_device_list(l2, 1);
 				libusb_free_device_list(list, 1);

@@ -10,11 +10,31 @@
 #include "identity.h"
 
 static int failures;
-#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
+#define CHECK(c)                                                                                                       \
+	do {                                                                                                           \
+		if (!(c)) {                                                                                            \
+			fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c);                                   \
+			failures++;                                                                                    \
+		}                                                                                                      \
+	} while (0)
 
-static void count(const struct keystore_entry *e, void *u) { (void)e; (*(int *)u)++; }
-static mode_t mode_of(const char *p) { struct stat st; return stat(p, &st) == 0 ? st.st_mode & 0777 : 0xffff; }
-static void write_file(const char *p, const char *s, mode_t m) { int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, m); (void)!write(fd, s, strlen(s)); close(fd); chmod(p, m); }
+static void count(const struct keystore_entry *e, void *u)
+{
+	(void)e;
+	(*(int *)u)++;
+}
+static mode_t mode_of(const char *p)
+{
+	struct stat st;
+	return stat(p, &st) == 0 ? st.st_mode & 0777 : 0xffff;
+}
+static void write_file(const char *p, const char *s, mode_t m)
+{
+	int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, m);
+	(void)!write(fd, s, strlen(s));
+	close(fd);
+	chmod(p, m);
+}
 
 int main(void)
 {
@@ -47,7 +67,8 @@ int main(void)
 	write_file(path, "0011", 0600);
 	CHECK(identity_load_or_create(dir, &id2, NULL) == -EBADMSG);
 	char good[200] = "";
-	for (int i = 0; i < 32; i++) sprintf(good + 2 * i, "%02x", i);
+	for (int i = 0; i < 32; i++)
+		sprintf(good + 2 * i, "%02x", i);
 	char withjunk[300];
 	snprintf(withjunk, sizeof withjunk, "%s\nxx\n", good);
 	write_file(path, withjunk, 0600);
@@ -65,7 +86,8 @@ int main(void)
 	char fp[IDENTITY_FINGERPRINT_LEN], fp2[IDENTITY_FINGERPRINT_LEN];
 	identity_fingerprint(id1.pub, fp);
 	identity_fingerprint(id1.pub, fp2);
-	CHECK(strlen(fp) == 24 && fp[4] == '-' && fp[9] == '-' && fp[14] == '-' && fp[19] == '-' && strcmp(fp, fp2) == 0);
+	CHECK(strlen(fp) == 24 && fp[4] == '-' && fp[9] == '-' && fp[14] == '-' && fp[19] == '-' &&
+	      strcmp(fp, fp2) == 0);
 	identity_fingerprint(id2.pub, fp2);
 	CHECK(strcmp(fp, fp2) != 0);
 
@@ -73,14 +95,20 @@ int main(void)
 	char ks[400];
 	snprintf(ks, sizeof ks, "%s/authorized_keys", dir);
 	uint8_t ka[32], kb[32], kc[32];
-	pc_random(ka, 32); pc_random(kb, 32); pc_random(kc, 32);
+	pc_random(ka, 32);
+	pc_random(kb, 32);
+	pc_random(kc, 32);
 	char name[64];
 	CHECK(keystore_find(ks, ka, name, sizeof name) == 0); /* no file yet: simply not there */
 	CHECK(keystore_add(ks, ka, "Pixel 8a") == 0 && mode_of(ks) == 0600);
 	CHECK(keystore_add(ks, ka, "Pixel again") == 0); /* idempotent: the first name stays */
-	CHECK(keystore_add(ks, kb, "Tab\tS9\nFE with a very long name that goes on and on and on and on and on for much too long") == 0);
+	CHECK(keystore_add(
+		      ks, kb,
+		      "Tab\tS9\nFE with a very long name that goes on and on and on and on and on for much too long") ==
+	      0);
 	CHECK(keystore_find(ks, ka, name, sizeof name) == 1 && strcmp(name, "Pixel 8a") == 0);
-	CHECK(keystore_find(ks, kb, name, sizeof name) == 1 && strchr(name, '\t') == NULL && strchr(name, '\n') == NULL && strlen(name) < 64);
+	CHECK(keystore_find(ks, kb, name, sizeof name) == 1 && strchr(name, '\t') == NULL &&
+	      strchr(name, '\n') == NULL && strlen(name) < 64);
 	CHECK(keystore_find(ks, kc, name, sizeof name) == 0);
 	int n = 0;
 	CHECK(keystore_list(ks, count, &n) == 0 && n == 2);
@@ -88,7 +116,8 @@ int main(void)
 	/* hand-edited files: comments, blank lines, garbage and CRLF are skipped without hiding real entries */
 	FILE *f = fopen(ks, "a");
 	char hexc[65];
-	for (int i = 0; i < 32; i++) sprintf(hexc + 2 * i, "%02x", kc[i]);
+	for (int i = 0; i < 32; i++)
+		sprintf(hexc + 2 * i, "%02x", kc[i]);
 	fprintf(f, "# a comment\n\nnot-hex-at-all\n%.60s\n%s name with spaces  \r\n", hexc, hexc);
 	fclose(f);
 	CHECK(keystore_find(ks, kc, name, sizeof name) == 1 && strcmp(name, "name with spaces") == 0);
@@ -102,12 +131,16 @@ int main(void)
 	CHECK(keystore_remove(ks, "ab") == -EINVAL);
 	CHECK(keystore_remove(ks, "zzzz") == 0);
 	CHECK(keystore_remove(ks, fpa) == 1);
-	CHECK(keystore_find(ks, ka, NULL, 0) == 0 && keystore_find(ks, kb, NULL, 0) == 1 && keystore_find(ks, kc, NULL, 0) == 1);
+	CHECK(keystore_find(ks, ka, NULL, 0) == 0 && keystore_find(ks, kb, NULL, 0) == 1 &&
+	      keystore_find(ks, kc, NULL, 0) == 1);
 	CHECK(mode_of(ks) == 0600);
 
 	snprintf(path, sizeof path, "rm -rf %s", base);
 	CHECK(system(path) == 0);
-	if (failures) { fprintf(stderr, "%d failure(s)\n", failures); return 1; }
+	if (failures) {
+		fprintf(stderr, "%d failure(s)\n", failures);
+		return 1;
+	}
 	puts("identity: all checks passed");
 	return 0;
 }
