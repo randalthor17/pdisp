@@ -1,5 +1,6 @@
 /* pdispd: the session loop. One connected device from the handshake to the end: acquiring the peer, serving frames and
  * input, renegotiating after a rotation or a rate change, and the monitor's grace period (docs/lifecycle.md). */
+#define _GNU_SOURCE // ppoll
 #include "pdispd.h"
 
 void cb_invalidate(uint32_t lost, void *user)
@@ -659,15 +660,25 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 			break;
 		}
 		uint64_t due = vsend_next_due_us(x->D.vs, now);
-		int timeout_ms = due <= now ? 0 : (int)((due - now + 999) / 1000);
-		if (timeout_ms > 10)
-			timeout_ms = 10;
+		uint64_t wait_us = due <= now ? 0 : due - now;
+		if (wait_us > 10000)
+			wait_us = 10000;
+		if (x->D.refresh_due_us && x->D.streaming) { /* wake for a capture held to its frame slot: waiting for
+							      the next display update would encode it late */
+			uint64_t until_due =
+				x->D.refresh_due_us > now ? x->D.refresh_due_us - now : 1000; /* never a spin */
+			if (until_due < wait_us)
+				wait_us = until_due;
+		}
 		struct pollfd p[4] = {{.fd = evfd, .events = POLLIN},
 				      {.fd = ufd, .events = POLLIN},
 				      {.fd = c->cfd, .events = POLLIN},
 				      {.fd = x->lfd, .events = POLLIN}};
 		uint64_t t_a = net_now_us();
-		poll(p, 4, timeout_ms);
+		struct timespec wait = {.tv_sec = (time_t)(wait_us / 1000000),
+					.tv_nsec = (long)(wait_us % 1000000) * 1000}; /* microseconds: a
+					  millisecond wait cost a 120 Hz stream a sixth of its frames */
+		ppoll(p, 4, &wait, NULL);
 		if (x->lfd >= 0 && (p[3].revents & POLLIN))
 			refuse_busy(x); /* a second device must not wait in the listen queue until this session ends */
 		now = net_now_us();

@@ -385,3 +385,9 @@ Pictures out of the decoder each get the next slot on the presentation grid; whe
 1.5 intervals plus twice the measured spread of the gaps between pictures, at most 40 ms (`android/app/src/main/cpp/jitter.h`, `tests/test_jitter.c`).
 The budget only matters after a burst, never in steady state, so it costs no latency when the link is calm. Measured at 90 Hz over Wi-Fi it changes nothing
 (0.06 pictures a second skipped, capture to screen 28 ms at p50 and 36 ms or less at p95); the case it is for, 120 Hz on Wi-Fi, is not measured yet.
+
+### 120 Hz on the Pixel 8a over USB (2026-12-06)
+The probe finds HEVC and H.264 both holding 120 Hz; the session ran at 1080x2400@120 without a step-down during a pointer wiggle. Capture to screen:
+18 to 19 ms at p50, 25 ms or less at p95 (still screen 18 ms). The daemon cost 5% of a core. Finding: the first version of the one-picture-per-interval limit held
+early captures but woke the loop only at the next display update or after a rounded-up millisecond, so the phone showed 92 pictures a second of 120 and then
+108. The loop now waits with `ppoll` to the microsecond for the due time of a held capture or a packet (`refresh_due_us`, the pacer's due time): the phone shows 118 a second.
