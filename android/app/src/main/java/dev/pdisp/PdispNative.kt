@@ -33,6 +33,21 @@ object PdispNative {
     external fun nativeSetPalmRejection(handle: Long, enabled: Boolean, palmSizePx: Int)
 
     /** Stops the session and tells the PC why: 0 on purpose, 1 the screen locked, 3 error. */
+    /** A PC opened the connection (it found this device on the network): the accepted socket, and the same arguments as nativeStartUsb. */
+    external fun nativeStartAccepted(
+        fd: Int, surface: Surface,
+        width: Int, height: Int, dpi: Int, refreshMhz: IntArray, name: String, identityDir: String, caps: Int, codecs: Int,
+    ): Long
+
+    /** This device's user answered a PC that asks: 1 accept, 2 refuse. */
+    external fun nativeAnswer(handle: Long, answer: Int)
+
+    /** What the PC wants, once it has said: "pair" or "connect", a tab, its name; empty before. */
+    external fun nativeIntent(handle: Long): String
+
+    /** This device's key fingerprint (created on first use), for the announcement. */
+    external fun nativeFingerprint(dir: String): String
+
     external fun nativeStop(handle: Long, reason: Int)
 
     /** Why a finished session ended: 0 we stopped it, 1 the link failed (try again), 2 refused or impossible (do not retry). */

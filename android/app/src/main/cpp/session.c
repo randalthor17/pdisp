@@ -68,15 +68,20 @@ struct session {
 	atomic_int end_kind;	 /* why the session ended: 0 we stopped it, 1 the link failed (try again), 2 refused or
 				    impossible (do not retry), 3 paired, 4 not paired (pair first) */
 	int purpose;		 /* PROTO_PURPOSE_CONNECT or PROTO_PURPOSE_PAIR */
-	atomic_int retry_secs;	 /* after the PC closed the session: how long to keep trying (proto_close_retry_secs: 0
-				    not at all, -1 as for a lost link) */
-	atomic_int stage;	 /* what the connection is doing, for the UI: STAGE_* */
-	atomic_uint pair_code;	 /* the pairing code to compare, while stage is STAGE_PAIRING */
-	atomic_uint stream_mhz;	 /* the refresh rate of the stream being decoded (0 before the PC has set one up); the
-				    app shows the panel in the matching mode */
-	atomic_uint info[8];	 /* live numbers while streaming: width, height, fps x 10, decoded, lost frames, IDR
-				    requests, touches sent, touches acknowledged */
-	atomic_int brightness;	 /* the screen brightness the PC asked for, 0..100, or -1 while it never did */
+	int accepted_fd; /* >= 0: a PC opened this connection (docs/protocol.md 2.3b) and this is it; the handshake is
+			    answered, not started */
+	atomic_int decision;	   /* this device's user's answer to a PC that asks: 0 none yet, 1 accept, 2 refuse */
+	atomic_int intent_purpose; /* what that PC wants (PROTO_PURPOSE_*), -1 until it has said */
+	char intent_name[PROTO_NAME_MAX]; /* its name */
+	atomic_int retry_secs;	/* after the PC closed the session: how long to keep trying (proto_close_retry_secs: 0
+				   not at all, -1 as for a lost link) */
+	atomic_int stage;	/* what the connection is doing, for the UI: STAGE_* */
+	atomic_uint pair_code;	/* the pairing code to compare, while stage is STAGE_PAIRING */
+	atomic_uint stream_mhz; /* the refresh rate of the stream being decoded (0 before the PC has set one up); the
+				   app shows the panel in the matching mode */
+	atomic_uint info[8];	/* live numbers while streaming: width, height, fps x 10, decoded, lost frames, IDR
+				   requests, touches sent, touches acknowledged */
+	atomic_int brightness;	/* the screen brightness the PC asked for, 0..100, or -1 while it never did */
 	ANativeWindow *window;
 	char host[128], name[PROTO_NAME_MAX];
 	atomic_uint pending_w, pending_h; /* a new display size reported by the UI thread, sent by the session thread */
@@ -335,7 +340,8 @@ enum {
 	STAGE_PAIRING,
 	STAGE_VIDEO,
 	STAGE_STREAMING,
-	STAGE_ACCEPT /* waiting for the PC's user to accept this connection */
+	STAGE_ACCEPT,  /* waiting for the PC's user to accept this connection */
+	STAGE_ASK_USER /* a PC opened the connection and says what it wants: this device's user is asked */
 };
 
 static void set_status(struct session *s, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -889,6 +895,89 @@ static ssize_t dsend(struct session *s, int ufd, struct sec_udp *udp, const stru
 	}
 }
 
+static void send_reject(struct net_ctl *ctl, unsigned reason, const char *text)
+{
+	struct proto_reject rj = {.reason = (uint16_t)reason};
+	snprintf(rj.text, sizeof rj.text, "%s", text);
+	uint8_t b[256];
+	int n = proto_reject_encode(&rj, b, sizeof b);
+	if (n > 0)
+		net_ctl_send(ctl, PROTO_CTL_REJECT, b, (size_t)n);
+}
+
+/* A PC opened the connection and the handshake is done. It says what it wants (INTENT); this device's user is asked,
+ * every time (the app shows the question while the session is in STAGE_ASK_USER and answers with nativeAnswer). Returns
+ * 1 to go on with a session (a connection the user accepted), 0 when it is over: a refused or unanswered question, or a
+ * pairing, which is finished in here (docs/protocol.md 2.3b). end_kind and the status say how it ended. */
+static int responder_consent(struct session *s, struct net_ctl *ctl, const struct hs_peer *pc, bool new_pc,
+			     const char *pcs_path)
+{
+	uint16_t type;
+	const uint8_t *payload;
+	size_t plen;
+	int r = 0;
+	for (int i = 0; i < 100 && !atomic_load(&s->stop) && (r = net_ctl_recv(ctl, &type, &payload, &plen, 200)) == 0;
+	     i++) {
+	}
+	if (atomic_load(&s->stop))
+		return 0;
+	struct proto_intent want;
+	if (r != 1 || type != PROTO_CTL_INTENT || proto_intent_decode(payload, plen, &want) != 0) {
+		set_status(s, "the PC did not say what it wants");
+		atomic_store(&s->end_kind, 2);
+		return 0;
+	}
+	const bool pairing = want.purpose == PROTO_PURPOSE_PAIR;
+	snprintf(s->intent_name, sizeof s->intent_name, "%s", want.name[0] ? want.name : pc->name);
+	atomic_store(&s->intent_purpose, want.purpose);
+	if (!pairing && new_pc) { /* a session needs a pairing first, on this side too */
+		send_reject(ctl, 7, "this device is not paired with that PC: pair first");
+		set_status(s, "%s tried to connect, but this device is not paired with it", s->intent_name);
+		atomic_store(&s->end_kind, 2);
+		return 0;
+	}
+	atomic_store(&s->pair_code, pc->sas);
+	atomic_store(&s->decision, 0);
+	atomic_store(&s->stage, STAGE_ASK_USER);
+	set_status(s, "%s wants to %s", s->intent_name, pairing ? "pair" : "connect");
+	for (int i = 0; i < 150 && !atomic_load(&s->stop) && atomic_load(&s->decision) == 0;
+	     i++) /* 30 s: the PC waits 40 s for a connection */
+		usleep(200000);
+	if (atomic_load(&s->stop))
+		return 0;
+	const int d = atomic_load(&s->decision);
+	if (d != 1) { /* refused (2), or nobody answered (0) */
+		if (d == 2)
+			send_reject(ctl, pairing ? 5 : 8,
+				    pairing ? "pairing was refused on the device"
+					    : "the connection was refused on the device");
+		else
+			send_reject(ctl, pairing ? 6 : 9, "nobody answered on the device in time");
+		set_status(s, d == 2 ? "you refused %s" : "nobody answered %s in time", s->intent_name);
+		atomic_store(&s->end_kind, 2);
+		return 0;
+	}
+	if (!pairing)
+		return 1; /* accepted: HELLO follows, and the session goes on as any other */
+	net_ctl_send(ctl, PROTO_CTL_ACCEPT, NULL, 0);
+	atomic_store(&s->stage, STAGE_PAIRING); /* the code stays on the screen while the PC's user compares it */
+	set_status(s, "Pairing: the PC's user confirms the code, which must be %06u", pc->sas);
+	for (int i = 0; i < 600 && !atomic_load(&s->stop) && (r = net_ctl_recv(ctl, &type, &payload, &plen, 200)) == 0;
+	     i++) {
+	}
+	if (atomic_load(&s->stop))
+		return 0;
+	if (r == 1 && type == PROTO_CTL_PAIRED) {
+		keystore_add(pcs_path, pc->pub, pc->name);
+		set_status(s, "paired with %s", s->intent_name);
+		atomic_store(&s->end_kind, 3);
+		return 0;
+	}
+	set_status(s, "the PC did not confirm the pairing");
+	atomic_store(&s->end_kind, 2);
+	return 0;
+}
+
 static void *run(void *arg)
 {
 	struct session *s = arg;
@@ -905,6 +994,11 @@ static void *run(void *arg)
 			return NULL;
 		}
 		fcntl(usb_dgram, F_SETFL, fcntl(usb_dgram, F_GETFL) | O_NONBLOCK);
+	} else if (s->accepted_fd >= 0) { /* a PC opened the connection */
+		atomic_store(&s->stage, STAGE_CONNECTING);
+		set_status(s, "a PC is connecting");
+		cfd = s->accepted_fd;
+		net_tune_tcp(cfd);
 	} else {
 		atomic_store(&s->stage, STAGE_CONNECTING);
 		set_status(s, "connecting to %s:%u", s->host, s->port);
@@ -942,7 +1036,8 @@ static void *run(void *arg)
 		}
 		atomic_store(&s->stage, STAGE_SECURING);
 		set_status(s, "securing the connection");
-		e = hs_initiate(&ctl, &id, s->name, 10000, &pc, &udp);
+		e = s->accepted_fd >= 0 ? hs_respond(&ctl, &id, s->name, 10000, &pc, &udp)
+					: hs_initiate(&ctl, &id, s->name, 10000, &pc, &udp);
 		pc_wipe(&id, sizeof id);
 		if (e == -EBUSY) { /* the PC is serving another device */
 			set_status(s, "the PC is busy with another device");
@@ -968,7 +1063,10 @@ static void *run(void *arg)
 		LOGI("PC '%s' key %s%s, code %06u", pc.name, fp, new_pc ? " (not paired before)" : "", pc.sas);
 	}
 
-	if (s->purpose == PROTO_PURPOSE_CONNECT &&
+	if (s->accepted_fd >= 0 && !responder_consent(s, &ctl, &pc, new_pc, pcs_path))
+		goto out; /* a PC opened the connection: its question is answered here (a pairing is finished in there)
+			   */
+	if (s->accepted_fd < 0 && s->purpose == PROTO_PURPOSE_CONNECT &&
 	    new_pc) { /* no trust on first use: a session needs a pairing first */
 		set_status(s, "this PC is not paired: pair it first");
 		atomic_store(&s->end_kind, 4);
@@ -1436,13 +1534,15 @@ out:
 
 static jlong start_common(JNIEnv *env, jstring host, jint port, jint usb_fd, jobject surface, jint width, jint height,
 			  jint dpi, jintArray rates, jstring name, jstring identity_dir, jint caps, jint codecs,
-			  jint purpose)
+			  jint purpose, jint accepted_fd)
 {
 	struct session *s = calloc(1, sizeof *s);
 	if (!s)
 		return 0;
 	s->usb_fd = usb_fd;
 	s->purpose = purpose == PROTO_PURPOSE_PAIR ? PROTO_PURPOSE_PAIR : PROTO_PURPOSE_CONNECT;
+	s->accepted_fd = accepted_fd;
+	atomic_store(&s->intent_purpose, -1);
 	atomic_store(&s->brightness, -1);
 	s->ctl_fd = -1;
 	pthread_mutex_init(&s->ctl_mu, NULL);
@@ -1501,7 +1601,58 @@ JNIEXPORT jlong JNICALL Java_dev_pdisp_PdispNative_nativeStart(JNIEnv *env, jcla
 {
 	(void)cls;
 	return start_common(env, host, port, -1, surface, width, height, dpi, rates, name, identity_dir, caps, codecs,
-			    purpose);
+			    purpose, -1);
+}
+
+/* A PC opened the connection to this device (it found it on the network): `fd` is the accepted TCP socket, ownership
+ * passes to the native side. */
+JNIEXPORT jlong JNICALL Java_dev_pdisp_PdispNative_nativeStartAccepted(JNIEnv *env, jclass cls, jint fd,
+								       jobject surface, jint width, jint height,
+								       jint dpi, jintArray rates, jstring name,
+								       jstring identity_dir, jint caps, jint codecs)
+{
+	(void)cls;
+	return start_common(env, NULL, 0, -1, surface, width, height, dpi, rates, name, identity_dir, caps, codecs,
+			    PROTO_PURPOSE_CONNECT, fd);
+}
+
+/* This device's user answered a PC that asked (the STAGE_ASK_USER screen): 1 accept, 2 refuse. */
+JNIEXPORT void JNICALL Java_dev_pdisp_PdispNative_nativeAnswer(JNIEnv *env, jclass cls, jlong handle, jint answer)
+{
+	(void)env;
+	(void)cls;
+	struct session *s = (struct session *)(intptr_t)handle;
+	if (s)
+		atomic_store(&s->decision, answer == 1 ? 1 : 2);
+}
+
+/* What the PC wants, once it has said: "pair" or "connect", a tab, and its name; empty before. */
+JNIEXPORT jstring JNICALL Java_dev_pdisp_PdispNative_nativeIntent(JNIEnv *env, jclass cls, jlong handle)
+{
+	(void)cls;
+	struct session *s = (struct session *)(intptr_t)handle;
+	int p = s ? atomic_load(&s->intent_purpose) : -1;
+	char out[PROTO_NAME_MAX + 16] = "";
+	if (p >= 0)
+		snprintf(out, sizeof out, "%s\t%s", p == PROTO_PURPOSE_PAIR ? "pair" : "connect", s->intent_name);
+	return (*env)->NewStringUTF(env, out);
+}
+
+/* This device's key fingerprint (created on first use), for the mDNS announcement. Empty if the identity cannot be
+ * used. */
+JNIEXPORT jstring JNICALL Java_dev_pdisp_PdispNative_nativeFingerprint(JNIEnv *env, jclass cls, jstring dir)
+{
+	(void)cls;
+	const char *d = (*env)->GetStringUTFChars(env, dir, NULL);
+	struct identity id;
+	int created;
+	char fp[IDENTITY_FINGERPRINT_LEN] = "";
+	if (identity_load_or_create(d, &id, &created) == 0) {
+		identity_fingerprint(id.pub, fp);
+		pc_wipe(&id, sizeof id);
+	}
+	(*env)->ReleaseStringUTFChars(env, dir, d);
+	return (*env)->NewStringUTF(env, fp);
 }
 
 /* `fd` is the descriptor of the open USB accessory; ownership passes to the native side. */
@@ -1512,7 +1663,7 @@ JNIEXPORT jlong JNICALL Java_dev_pdisp_PdispNative_nativeStartUsb(JNIEnv *env, j
 {
 	(void)cls;
 	return start_common(env, NULL, 0, fd, surface, width, height, dpi, rates, name, identity_dir, caps, codecs,
-			    purpose);
+			    purpose, -1);
 }
 
 /* Why the session ended on its own: 0 we stopped it, 1 the link failed (the app should try again), 2 it was refused or

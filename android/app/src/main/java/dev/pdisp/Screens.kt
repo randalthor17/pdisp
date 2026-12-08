@@ -406,3 +406,33 @@ object BuildConfigInfo {
     fun version(ctx: android.content.Context): String =
         try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "?" } catch (_: Exception) { "?" }
 }
+
+/** A PC that found this device on the network opened a connection and asks: pair, or connect. The user answers every time. */
+@Composable
+fun AskScreen(c: SessionController) {
+    val a = c.ask
+    var left by remember { mutableStateOf(30) }
+    LaunchedEffect(a) { left = 30; while (left > 0) { kotlinx.coroutines.delay(1000); left-- } }
+    Page {
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            if (a == null) {
+                CircularProgressIndicator()
+            } else if (a.kind == "pair") {
+                Text("Pair with ${a.name}?", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+                Text("It found this device on the network and wants to pair. Accept only if the code below is the same as on the PC's dialog.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
+                Text(a.code.chunked(3).joinToString(" "), style = MaterialTheme.typography.displayMedium, letterSpacing = 4.sp, modifier = Modifier.padding(vertical = 24.dp))
+            } else {
+                Text("Connect to ${a.name}?", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+                Text("It is paired with this device and wants to use it as a second monitor now.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.padding(vertical = 8.dp))
+            }
+            Text("No answer in $left s refuses it.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(24.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedButton(onClick = { c.answerAsk(false) }) { Text("Refuse") }
+                if (a != null) Button(onClick = { c.answerAsk(true) }) { Text(if (a.kind == "pair") "Pair" else "Connect") }
+            }
+        }
+    }
+}

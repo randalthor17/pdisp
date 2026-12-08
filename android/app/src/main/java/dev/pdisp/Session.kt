@@ -24,9 +24,14 @@ import androidx.compose.runtime.setValue
 sealed class Target {
     data class Host(val pc: Pc) : Target()
     object Usb : Target()
+    /** A PC found this device on the network and opened the connection itself. */
+    object Inbound : Target()
 }
 
-enum class Phase { Idle, Connecting, Pairing, Streaming }
+enum class Phase { Idle, Connecting, Pairing, Asking, Streaming }
+
+/** A PC that opened a connection asks this device's user: [kind] is "pair" or "connect". */
+data class Ask(val kind: String, val name: String, val code: String)
 
 /** Live numbers while streaming. */
 data class Stats(val width: Int, val height: Int, val fps: Float, val lostFrames: Int, val idrRequests: Int)
@@ -43,6 +48,8 @@ class SessionController(private val activity: Activity, private val store: Store
     var target by mutableStateOf<Target?>(null); private set
     var stage by mutableStateOf(0); private set
     var pairCode by mutableStateOf<String?>(null); private set
+    /** Set while a PC that opened the connection waits for this device's user to answer. */
+    var ask by mutableStateOf<Ask?>(null); private set
     var stats by mutableStateOf<Stats?>(null); private set
     /** The screen brightness the PC asked for (0..100, for instance from a DDC/CI slider), or -1 if it never did. */
     var pcBrightness by mutableStateOf(-1); private set
@@ -101,6 +108,35 @@ class SessionController(private val activity: Activity, private val store: Store
 
     /** Connect to a paired PC: the PC's user is asked to accept, every time. */
     fun connect(pc: Pc) = start(pc, PURPOSE_CONNECT)
+
+    /** A PC found this device on the network and opened a connection: take it, if nothing else is going on. Its question comes to the user as [ask]. */
+    fun accepted(socket: java.net.Socket) {
+        val s = surface
+        if (handle != 0L || s == null || phase != Phase.Idle) { try { socket.close() } catch (_: Exception) {}; return } // busy: the PC sees the handshake fail
+        val pfd = try { android.os.ParcelFileDescriptor.fromSocket(socket) } catch (e: Exception) { try { socket.close() } catch (_: Exception) {}; return }
+        problem = null
+        notice = null
+        ask = null
+        wantConnected = false // a session someone else asked for is not retried: a lost link ends it
+        target = Target.Inbound
+        phase = Phase.Connecting
+        val d = displayInfo()
+        handle = PdispNative.nativeStartAccepted(
+            pfd.detachFd(), s, d.width, d.height, activity.resources.displayMetrics.densityDpi, d.rates, Build.MODEL,
+            activity.filesDir.absolutePath, deviceCaps(), Codecs.mask(store.settings),
+        )
+        sessionStarted()
+    }
+
+    /** The user's answer to a PC that asked: accept or refuse. */
+    private var inboundName = ""
+
+    fun answerAsk(accept: Boolean) {
+        if (handle != 0L) PdispNative.nativeAnswer(handle, if (accept) 1 else 2)
+        inboundName = ask?.name ?: inboundName
+        ask = null
+        phase = Phase.Connecting
+    }
 
     /** The one-time trust step with a PC: the PC's user approves, comparing the code; no session follows. */
     fun pair(pc: Pc) = start(pc, PURPOSE_PAIR)
@@ -260,6 +296,12 @@ class SessionController(private val activity: Activity, private val store: Store
             slow = stage != STAGE_STREAMING && stage != STAGE_PAIRING && System.currentTimeMillis() - stageSinceMs > 4000
             when (stage) {
                 STAGE_PAIRING -> { pairCode = "%06d".format(info[1]); phase = Phase.Pairing }
+                STAGE_ASK_USER -> { // a PC that opened the connection says what it wants: this device's user answers
+                    pairCode = "%06d".format(info[1])
+                    val parts = PdispNative.nativeIntent(handle).split('\t', limit = 2)
+                    if (parts.size == 2) ask = Ask(parts[0], parts[1], pairCode ?: "")
+                    phase = Phase.Asking
+                }
                 STAGE_STREAMING -> {
                     if (phase != Phase.Streaming) {
                         (target as? Target.Host)?.let { store.used(it.pc.id); store.markPaired(it.pc.id, true); pairedVersion++ }
@@ -288,7 +330,7 @@ class SessionController(private val activity: Activity, private val store: Store
             val pc = (target as? Target.Host)?.pc
             pc?.let { store.markPaired(it.id, true) }
             pairedVersion++
-            notice = if (pc != null) "Paired with ${pc.name}. Tap Connect to start." else "Paired. Tap Connect over USB to start."
+            notice = if (pc != null) "Paired with ${pc.name}. Tap Connect to start." else if (target is Target.Inbound) "Paired with $inboundName. It can connect to this device now, and you can connect to it from here." else "Paired. Tap Connect over USB to start."
             wantConnected = false
             retryUntilMs = 0
             phase = Phase.Idle
@@ -317,7 +359,9 @@ class SessionController(private val activity: Activity, private val store: Store
         } else { // ended on purpose, refused or impossible: back to the start, saying why
             wantConnected = false
             retryUntilMs = 0
-            problem = if (gaveUp) Problem("The PC did not come back", "It said it was going away and has not answered for a minute. Start it again, then connect.") else explain(message)
+            problem = if (gaveUp) Problem("The PC did not come back", "It said it was going away and has not answered for a minute. Start it again, then connect.")
+                else if (target is Target.Inbound && message.startsWith("you refused")) null // the user's own answer is not an error
+                else explain(message)
             phase = Phase.Idle
             target = null
         }
@@ -423,6 +467,7 @@ class SessionController(private val activity: Activity, private val store: Store
         const val STAGE_PAIRING = 4
         const val STAGE_STREAMING = 6
         const val STAGE_ACCEPT = 7 // waiting for the PC's user to accept the connection
+        const val STAGE_ASK_USER = 8 // a PC opened the connection: this device's user is asked
         const val PURPOSE_CONNECT = 0
         const val PURPOSE_PAIR = 1
         const val STAGE_RECONNECTING = 10

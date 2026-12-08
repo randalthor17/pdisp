@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var session: SessionController
     private val touch = TouchForwarder()
     private lateinit var discovery: Discovery
+    private lateinit var announcer: Announcer
 
     private val detachReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = session.accessoryDetached()
@@ -64,6 +65,7 @@ class MainActivity : ComponentActivity() {
         store = Store(this)
         session = SessionController(this, store)
         discovery = Discovery(this)
+        announcer = Announcer(this, filesDir.absolutePath) { socket -> runOnUiThread { session.accepted(socket) } } // a PC opened a connection (docs/protocol.md 2.3b)
         val filter = IntentFilter(SessionController.ACTION_USB_PERMISSION)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(permissionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(permissionReceiver, filter)
@@ -91,6 +93,8 @@ class MainActivity : ComponentActivity() {
         // look for PCs on the network only while the list is showing
         val listing = phase == Phase.Idle && screen == Screen.Home && settings.discovery // the discovery switch (Settings): off, and the app does not browse the network
         DisposableEffect(listing) { if (listing) discovery.start(); onDispose { discovery.stop() } }
+        // the same switch lets a PC find this device (and listen for it): only while the app shows its home screen
+        DisposableEffect(listing) { if (listing) announcer.start(); onDispose { announcer.stop() } }
 
         // the screen stays on while connected, and the system bars go away while the picture is showing
         LaunchedEffect(phase, settings.keepScreenOn) {
@@ -156,6 +160,7 @@ class MainActivity : ComponentActivity() {
                 }
                 Phase.Connecting -> ConnectingScreen(session, onCancel = { session.disconnect() })
                 Phase.Pairing -> PairingScreen(session, onCancel = { session.disconnect() })
+                Phase.Asking -> AskScreen(session)
                 Phase.Streaming -> {
                     if (settings.showStats) StatsOverlay(session.stats)
                     if (menu) StreamMenu(session, settings, onChange = { settings = it; store.settings = it }, onDismiss = { menu = false },
