@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# M6 check: pairing, authorisation and encryption through the real daemon and the desktop test client (the phone's stand-in).
-#   - an unknown device is rejected when the daemon denies, and nothing is stored
-#   - the first connection can be approved (accept, or the ask prompt), and the key is remembered
-#   - an authorised key reconnects with no prompt (the daemon is set to deny everything unknown)
+# M6 check: pairing, connecting and encryption through the real daemon and the desktop test client (the phone's stand-in). Pairing (the one-time trust
+# step, `pdisp-view -P`) and connecting (a session with a paired device) are two steps, and the PC's user is asked for each, every time (docs/protocol.md 2.3).
+#   - an unknown device that tries to connect is told to pair first (REJECT 7) when the daemon does not accept everything, and nothing is stored
+#   - a device pairs with the pairing step alone: no session, no monitor, and the key is remembered; the pairing prompt's n and y behave
+#   - a paired device connects, and the connection prompt is asked every time (n refuses with REJECT 8, o and y let it in, and neither stores anything)
 #   - a different key is rejected; the pairing code both sides show is the same
 #   - plain clients and a secure client against an insecure daemon fail; the daemon survives strangers
 #   - a world-readable identity file is refused
@@ -45,11 +46,11 @@ daemon_code() { sed -n 's/.*pairing code \([0-9]*\).*/\1/p' "$art/daemon.log" | 
 start_daemon deny -o
 run_viewer "$art/phoneA"
 [ "$vrc" = 5 ] || fail "an unknown device was not rejected (viewer exit $vrc)"
-grep -q "rejected (2)" "$art/viewer.log" || fail "the viewer did not learn why it was rejected"
+grep -q "rejected (7)" "$art/viewer.log" || fail "the viewer was not told to pair first (REJECT 7)"
 [ "$(nkeys)" = 0 ] || fail "a rejected device was stored"
 grep -q "virtual output" "$art/daemon.log" && fail "the daemon built a monitor for an unauthorised device"
 stop_daemon
-echo "ok 1: unknown device rejected, nothing stored"
+echo "ok 1: unknown device told to pair first, nothing stored"
 
 # 2. the first connection is approved (accept mode): it streams, the key is stored, both sides showed the same code
 start_daemon accept -o
@@ -63,74 +64,93 @@ grep -q "auth_drops=0" "$art/viewer.log" || fail "datagrams were dropped as unau
 stop_daemon
 echo "ok 2: approved, streamed, stored, codes match ($(viewer_code))"
 
-# 3. the authorised key reconnects with no prompt, although the daemon now denies everything unknown
-start_daemon deny -o
+# 3. the paired key reconnects, with the connection prompt switched off (-Q accept), although the daemon now denies every new pairing
+start_daemon deny -Q accept -o
 run_viewer "$art/phoneA"
-[ "$vrc" = 0 ] || fail "the authorised device could not reconnect (exit $vrc)"
+[ "$vrc" = 0 ] || fail "the paired device could not reconnect (exit $vrc)"
 streams || fail "no video on reconnect"
-grep -q "authorised device" "$art/daemon.log" || fail "the daemon did not recognise the device"
+grep -q "accepting the connection of" "$art/daemon.log" || fail "the daemon did not recognise the device"
 grep -q "new_pc=0" "$art/viewer.log" || fail "the viewer forgot the PC"
 stop_daemon
-echo "ok 3: authorised device reconnected without a prompt"
+echo "ok 3: paired device reconnected (connection prompt off)"
 
 # 4. a different key is rejected
-start_daemon deny -o
+start_daemon deny -Q accept -o
 run_viewer "$art/phoneB"
 [ "$vrc" = 5 ] || fail "an unauthorised second device was not rejected (exit $vrc)"
 [ "$(nkeys)" = 1 ] || fail "key count changed"
 stop_daemon
 echo "ok 4: another key rejected"
 
-# 5. the ask prompt: answering n, o and y
+# 5. the pairing prompt (the pairing step alone, `pdisp-view -P`): answering n and y. "This time only" is not an answer to pairing, so o does not pair.
 stop_daemon
-ask() { # ask <answer> -> runs daemon with that answer on stdin and the viewer against it
-	"$daemon" -p "$PORT" -K "$art/pc" -P ask -o < <(sleep 3; echo "$1") >"$art/daemon.log" 2>&1 &
+ask() { # ask <answer> [-Q mode] [viewer args]: a daemon with that answer on stdin, and the viewer against it
+	local ans=$1 qmode=$2; shift 2
+	"$daemon" -p "$PORT" -K "$art/pc" -P ask -Q "$qmode" -o < <(sleep 3; echo "$ans") >"$art/daemon.log" 2>&1 &
 	dpid=$!
 	local i=0; while [ $i -lt 40 ] && ! grep -q "listening on port" "$art/daemon.log"; do sleep 0.25; i=$((i + 1)); done
-	run_viewer "$art/phoneB"
+	run_viewer "$art/phoneB" "$@"
 	stop_daemon
 }
-ask n
-[ "$vrc" = 5 ] && grep -q "rejected (5)" "$art/viewer.log" || fail "answering n did not deny (exit $vrc)"
+ask n deny -P
+[ "$vrc" = 5 ] && grep -q "rejected (5)" "$art/viewer.log" || fail "answering n did not refuse the pairing (exit $vrc)"
 grep -q "PAIRING_REQUIRED" "$art/viewer.log" || fail "the viewer was not told to wait for approval"
 [ "$(viewer_code)" = "$(daemon_code)" ] || fail "ask: the codes differ"
-[ "$(nkeys)" = 1 ] || fail "a denied device was stored"
-ask o
-[ "$vrc" = 0 ] && streams || fail "answering o (this time only) did not let it in (exit $vrc)"
+[ "$(nkeys)" = 1 ] || fail "a refused pairing stored the key"
+grep -q "virtual output" "$art/daemon.log" && fail "a pairing made a monitor"
+ask o deny -P
+[ "$vrc" = 5 ] || fail "answering o (this time only) paired the device (exit $vrc)"
 [ "$(nkeys)" = 1 ] || fail "'this time only' stored the key"
-ask y
-[ "$vrc" = 0 ] && streams || fail "answering y did not let it in (exit $vrc)"
-[ "$(nkeys)" = 2 ] || fail "'always' did not store the key"
-start_daemon deny -o
-run_viewer "$art/phoneB"
-[ "$vrc" = 0 ] && streams || fail "the device approved with y could not reconnect"
-stop_daemon
-echo "ok 5: the prompt's n / o / y behave, and y is remembered"
+ask y deny -P
+[ "$vrc" = 0 ] && grep -q "^PAIRED" "$art/viewer.log" || fail "answering y did not pair the device (exit $vrc)"
+[ "$(nkeys)" = 2 ] || fail "'yes' did not store the key"
+grep -q "virtual output" "$art/daemon.log" && fail "a pairing made a monitor"
+streams && fail "a pairing started a stream"
+echo "ok 5: the pairing prompt's n / o / y: only y pairs, and a pairing makes no session and no monitor"
 
-# 5b. the prompt command (-A), as the systemd service uses it: exit 1 denies, 2 is this time only, 0 is for good; it sees the peer's name, key and code
+# 5a. the connection prompt, asked every time: n refuses (REJECT 8), o and y let it in, nothing is stored, and the next connection is asked again
+ask n ask
+[ "$vrc" = 5 ] && grep -q "rejected (8)" "$art/viewer.log" || fail "answering n to the connection prompt did not refuse it (exit $vrc)"
+grep -q "CONNECT_PENDING" "$art/viewer.log" || fail "the viewer was not told the PC is asking"
+ask o ask
+[ "$vrc" = 0 ] && streams || fail "answering o to the connection prompt did not let it in (exit $vrc)"
+ask y ask
+[ "$vrc" = 0 ] && streams || fail "answering y to the connection prompt did not let it in (exit $vrc)"
+[ "$(nkeys)" = 2 ] || fail "a connection answer changed the paired devices"
+ask n ask
+[ "$vrc" = 5 ] && grep -q "rejected (8)" "$art/viewer.log" || fail "the connection was not asked again (a former yes must not be remembered)"
+echo "ok 5a: the connection prompt is asked every time"
+
+# 5b. the prompt command (-A), as the systemd service uses it: exit 1 denies, 0 allows (pairing: for good; a connection: this once), 2 is "this time only" (it allows a
+# connection and does not pair); it sees the kind (pair or connect), the peer's name, key and code
 mkdir -p "$art/phoneC"
-ask_cmd() { # ask_cmd <shell command>
-	"$daemon" -p "$PORT" -K "$art/pc" -P ask -A "$1" -o </dev/null >"$art/daemon.log" 2>&1 &
+ask_cmd() { # ask_cmd <shell command> <-Q mode> [viewer args]
+	local cmd=$1 qmode=$2; shift 2
+	"$daemon" -p "$PORT" -K "$art/pc" -P ask -Q "$qmode" -A "$cmd" -o </dev/null >"$art/daemon.log" 2>&1 &
 	dpid=$!
 	local i=0; while [ $i -lt 40 ] && ! grep -q "listening on port" "$art/daemon.log"; do sleep 0.25; i=$((i + 1)); done
-	run_viewer "$art/phoneC"
+	run_viewer "$art/phoneC" "$@"
 	stop_daemon
 }
-ask_cmd "echo \"\$PDISP_PEER_NAME \$PDISP_PAIR_CODE \$PDISP_PEER_KEY\" > \"$art/prompt.env\"; exit 1"
-[ "$vrc" = 5 ] && grep -q "rejected (5)" "$art/viewer.log" || fail "-A: exit 1 did not deny (exit $vrc)"
+ask_cmd "echo \"\$PDISP_PEER_NAME \$PDISP_PAIR_CODE \$PDISP_PEER_KEY \$PDISP_ASK_KIND\" > \"$art/prompt.env\"; exit 1" deny -P
+[ "$vrc" = 5 ] && grep -q "rejected (5)" "$art/viewer.log" || fail "-A: exit 1 did not refuse the pairing (exit $vrc)"
 [ "$(awk '{print $2}' "$art/prompt.env")" = "$(viewer_code)" ] || fail "-A: the command saw code '$(awk '{print $2}' "$art/prompt.env")', the device shows '$(viewer_code)'"
 [ -n "$(awk '{print $1}' "$art/prompt.env")" ] && [ "$(awk '{print length($3)}' "$art/prompt.env")" -ge 16 ] || fail "-A: the command did not get the name and the key"
-[ "$(nkeys)" = 2 ] || fail "-A: a denied device was stored"
-ask_cmd "exit 2"
-[ "$vrc" = 0 ] && streams || fail "-A: exit 2 did not let it in (exit $vrc)"
-[ "$(nkeys)" = 2 ] || fail "-A: 'this time only' stored the key"
-ask_cmd "exit 0"
-[ "$vrc" = 0 ] && streams || fail "-A: exit 0 did not let it in (exit $vrc)"
-[ "$(nkeys)" = 3 ] || fail "-A: 'always' did not store the key"
-echo "ok 5b: the prompt command (-A): exit 1 denies, 2 is this time only, 0 is for good, and it sees name, key and code"
+[ "$(awk '{print $4}' "$art/prompt.env")" = pair ] || fail "-A: the command was not told this is a pairing (kind '$(awk '{print $4}' "$art/prompt.env")')"
+[ "$(nkeys)" = 2 ] || fail "-A: a refused pairing stored the key"
+ask_cmd "exit 2" deny -P
+[ "$vrc" = 5 ] && [ "$(nkeys)" = 2 ] || fail "-A: exit 2 ('this time only') paired the device (exit $vrc)"
+ask_cmd "exit 0" deny -P
+[ "$vrc" = 0 ] && grep -q "^PAIRED" "$art/viewer.log" && [ "$(nkeys)" = 3 ] || fail "-A: exit 0 did not pair the device (exit $vrc, $(nkeys) keys)"
+ask_cmd "echo \"\$PDISP_ASK_KIND\" > \"$art/prompt.env\"; exit 1" ask
+[ "$vrc" = 5 ] && grep -q "rejected (8)" "$art/viewer.log" || fail "-A: exit 1 did not refuse the connection (exit $vrc)"
+[ "$(cat "$art/prompt.env")" = connect ] || fail "-A: the command was not told this is a connection"
+ask_cmd "exit 2" ask
+[ "$vrc" = 0 ] && streams || fail "-A: exit 2 did not let the connection in (exit $vrc)"
+echo "ok 5b: the prompt command (-A): the kind, the name, key and code; exit 1 refuses, 0 pairs, 2 lets one connection in and pairs nothing"
 
 # 6. a stranger cannot take the daemon down: a plain client fails, a secure one still works afterwards
-start_daemon deny
+start_daemon deny -Q accept
 run_viewer "$art/phoneA" -I
 [ "$vrc" != 0 ] || fail "a plain client got a session from a secure daemon"
 kill -0 "$dpid" 2>/dev/null || fail "the daemon exited after a stranger"
@@ -159,11 +179,11 @@ if [ -n "$keys" ]; then
 	grep -q "$victim" "$art/list.txt" || fail "phone A is not in the list"
 	"$keys" keys -K "$art/pc" remove "$victim" | grep -q "removed 1" || fail "pdisp keys remove did not remove the device"
 	[ "$(nkeys)" = 2 ] || fail "after one removal $(nkeys) keys remain"
-	start_daemon deny -o
+	start_daemon deny -Q accept -o
 	run_viewer "$art/phoneA"
 	[ "$vrc" = 5 ] || fail "the revoked device was not refused (exit $vrc)"
 	stop_daemon
-	start_daemon deny -o
+	start_daemon deny -Q accept -o
 	run_viewer "$art/phoneB"
 	[ "$vrc" = 0 ] && streams || fail "the device that was not revoked stopped working (exit $vrc)"
 	stop_daemon
@@ -176,4 +196,4 @@ chmod 644 "$art/pc/identity"
 [ "$rc" = 1 ] && grep -q "cannot use the identity" "$art/daemon.log" || fail "a world-readable identity was accepted (exit $rc)"
 chmod 600 "$art/pc/identity"
 echo "ok 8: world-readable identity refused"
-echo "PASS: unknown devices rejected, approval remembered, authorised devices reconnect without a prompt, strangers cannot disturb the daemon"
+echo "PASS: pairing and connecting are two steps, each asked of the PC's user, only a pairing stores a key, strangers cannot disturb the daemon"

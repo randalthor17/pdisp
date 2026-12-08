@@ -399,3 +399,274 @@ void mdns_stop(struct mdns *m)
 	close(m->stop_pipe[1]);
 	free(m);
 }
+
+/* ---- finding devices ---- */
+
+size_t mdns_build_query(uint8_t *buf, size_t cap, const char *service)
+{
+	struct wr w = {buf, cap, 0, false};
+	w16(&w, 0); /* id */
+	w16(&w, 0); /* flags: a query */
+	w16(&w, 1); /* one question */
+	w16(&w, 0);
+	w16(&w, 0);
+	w16(&w, 0);
+	wname(&w, NULL, service);
+	w16(&w, T_PTR);
+	w16(&w, CLASS_IN);
+	return w.over ? 0 : w.n;
+}
+
+struct rr {
+	char name[260];
+	unsigned type;
+	uint32_t ttl;
+	size_t rdoff, rdlen;
+};
+
+#define MAX_RR 48
+
+static unsigned be16(const uint8_t *p)
+{
+	return (unsigned)(p[0] << 8) | p[1];
+}
+
+/* Reads the question and the resource records of a response into `rrs`. Returns how many, or -1. */
+static int read_records(const uint8_t *p, size_t len, struct rr *rrs)
+{
+	if (len < 12 || !(p[2] & 0x80))
+		return -1; /* too short, or not a response */
+	unsigned qd = be16(p + 4), total = be16(p + 6) + be16(p + 8) + be16(p + 10);
+	size_t off = 12;
+	char nm[260];
+	for (unsigned i = 0; i < qd && i < 16; i++) {
+		off = rname(p, len, off, nm, sizeof nm);
+		if (!off || off + 4 > len)
+			return -1;
+		off += 4;
+	}
+	int n = 0;
+	for (unsigned i = 0; i < total && i < 128; i++) {
+		off = rname(p, len, off, nm, sizeof nm);
+		if (!off || off + 10 > len)
+			break;
+		unsigned type = be16(p + off), rdlen = be16(p + off + 8);
+		uint32_t ttl = ((uint32_t)p[off + 4] << 24) | ((uint32_t)p[off + 5] << 16) |
+			       ((uint32_t)p[off + 6] << 8) | p[off + 7];
+		size_t rd = off + 10;
+		if (rd + rdlen > len)
+			break;
+		if (n < MAX_RR) {
+			snprintf(rrs[n].name, sizeof rrs[n].name, "%s", nm);
+			rrs[n].type = type;
+			rrs[n].ttl = ttl;
+			rrs[n].rdoff = rd;
+			rrs[n].rdlen = rdlen;
+			n++;
+		}
+		off = rd + rdlen;
+	}
+	return n;
+}
+
+int mdns_parse_found(const uint8_t *p, size_t len, const char *service, struct mdns_found *out, bool *gone,
+		     uint32_t *ttl, int max)
+{
+	struct rr rrs[MAX_RR];
+	int n = read_records(p, len, rrs), found = 0;
+	if (n <= 0)
+		return 0;
+	char suffix[100];
+	snprintf(suffix, sizeof suffix, ".%s", service);
+	for (int i = 0; i < n && found < max; i++) {
+		if (rrs[i].type != T_PTR || strcasecmp(rrs[i].name, service))
+			continue;
+		char inst[260];
+		if (!rname(p, len, rrs[i].rdoff, inst, sizeof inst))
+			continue;
+		struct mdns_found *f = &out[found];
+		memset(f, 0, sizeof *f);
+		gone[found] = rrs[i].ttl == 0;
+		ttl[found] = rrs[i].ttl;
+		size_t il = strlen(inst), sl = strlen(suffix);
+		snprintf(f->instance, sizeof f->instance, "%.*s",
+			 (int)(il > sl && !strcasecmp(inst + il - sl, suffix) ? il - sl : il), inst);
+		char target[160] = "";
+		for (int j = 0; j < n; j++) {
+			if (strcasecmp(rrs[j].name, inst))
+				continue;
+			if (rrs[j].type == T_SRV && rrs[j].rdlen >= 7) { /* priority, weight, port, target */
+				f->port = (uint16_t)be16(p + rrs[j].rdoff + 4);
+				rname(p, len, rrs[j].rdoff + 6, target, sizeof target);
+			} else if (rrs[j].type == T_TXT) {
+				for (size_t o = rrs[j].rdoff; o < rrs[j].rdoff + rrs[j].rdlen;) {
+					size_t l = p[o++];
+					if (o + l > rrs[j].rdoff + rrs[j].rdlen)
+						break;
+					if (l > 3 && !strncmp((const char *)p + o, "fp=", 3))
+						snprintf(f->fp, sizeof f->fp, "%.*s", (int)(l - 3),
+							 (const char *)p + o + 3);
+					o += l;
+				}
+			}
+		}
+		for (int j = 0; j < n && target[0]; j++)
+			if (rrs[j].type == T_A && rrs[j].rdlen == 4 && !strcasecmp(rrs[j].name, target))
+				memcpy(&f->ipv4_be, p + rrs[j].rdoff, 4);
+		if (gone[found] || (f->port && f->ipv4_be))
+			found++; /* one that left needs no address; a live one must have both */
+	}
+	return found;
+}
+
+/* The browser: a thread that asks every few seconds and keeps a short list. */
+#define MAX_FOUND 16
+
+struct browse_entry {
+	struct mdns_found f;
+	uint64_t expires_us;
+};
+
+struct mdns_browser {
+	struct mdns m; /* the socket and the interfaces (the responder's code is reused to join the groups) */
+	char service[64];
+	pthread_mutex_t mu;
+	struct browse_entry list[MAX_FOUND];
+};
+
+static uint64_t now_us(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (uint64_t)t.tv_sec * 1000000ull + (uint64_t)t.tv_nsec / 1000;
+}
+
+static void browse_update(struct mdns_browser *b, const struct mdns_found *f, bool gone, uint32_t ttl)
+{
+	pthread_mutex_lock(&b->mu);
+	int slot = -1, free_slot = -1;
+	for (int i = 0; i < MAX_FOUND; i++) {
+		if (b->list[i].expires_us && !strcmp(b->list[i].f.instance, f->instance))
+			slot = i;
+		if (!b->list[i].expires_us && free_slot < 0)
+			free_slot = i;
+	}
+	if (gone) {
+		if (slot >= 0)
+			b->list[slot].expires_us = 0;
+	} else if (slot >= 0 || free_slot >= 0) {
+		struct browse_entry *e = &b->list[slot >= 0 ? slot : free_slot];
+		e->f = *f;
+		e->expires_us = now_us() + (uint64_t)(ttl > 300 ? 300 : ttl ? ttl : 1) * 1000000ull;
+	}
+	pthread_mutex_unlock(&b->mu);
+}
+
+static void *browse_thread(void *arg)
+{
+	struct mdns_browser *b = arg;
+	struct mdns *m = &b->m;
+	uint8_t pkt[1500], q[300];
+	size_t qn = mdns_build_query(q, sizeof q, b->service);
+	uint64_t next_query = 0;
+	int queries = 0;
+	scan_ifaces(m);
+	for (;;) {
+		struct pollfd pf[2] = {{.fd = m->fd, .events = POLLIN}, {.fd = m->stop_pipe[0], .events = POLLIN}};
+		int r = poll(pf, 2, 500);
+		if (r > 0 && (pf[1].revents & POLLIN))
+			break;
+		if (r > 0 && (pf[0].revents & POLLIN)) {
+			ssize_t n = recv(m->fd, pkt, sizeof pkt, 0);
+			struct mdns_found got[4];
+			bool gone[4];
+			uint32_t ttl[4];
+			int k = n > 0 ? mdns_parse_found(pkt, (size_t)n, b->service, got, gone, ttl, 4) : 0;
+			for (int i = 0; i < k; i++)
+				browse_update(b, &got[i], gone[i], ttl[i]);
+		}
+		uint64_t now = now_us();
+		if (now >= next_query) { /* every 3 s at first, so a device that has just appeared is found quickly,
+					    then every 30 s */
+			next_query = now + (queries++ < 8 ? 3000000ull : 30000000ull);
+			scan_ifaces(m);
+			for (int i = 0; i < m->nifs; i++) {
+				if (!m->ifs[i].joined)
+					continue;
+				struct ip_mreqn mr = {.imr_address.s_addr = m->ifs[i].addr_be,
+						      .imr_ifindex = m->ifs[i].index};
+				setsockopt(m->fd, IPPROTO_IP, IP_MULTICAST_IF, &mr, sizeof mr);
+				struct sockaddr_in to = {.sin_family = AF_INET,
+							 .sin_port = htons(5353),
+							 .sin_addr.s_addr = inet_addr("224.0.0.251")};
+				if (qn)
+					sendto(m->fd, q, qn, MSG_NOSIGNAL, (struct sockaddr *)&to, sizeof to);
+			}
+		}
+	}
+	return NULL;
+}
+
+int mdns_browse_start(const char *service, struct mdns_browser **out)
+{
+	struct mdns_browser *b = calloc(1, sizeof *b);
+	if (!b)
+		return -ENOMEM;
+	snprintf(b->service, sizeof b->service, "%s", service);
+	pthread_mutex_init(&b->mu, NULL);
+	struct mdns *m = &b->m;
+	m->fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (m->fd < 0) {
+		int e = -errno;
+		free(b);
+		return e;
+	}
+	int one = 1, ttl = 255;
+	setsockopt(m->fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+	setsockopt(m->fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
+	setsockopt(m->fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof ttl);
+	struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(5353), .sin_addr.s_addr = htonl(INADDR_ANY)};
+	if (bind(m->fd, (struct sockaddr *)&a, sizeof a) || pipe2(m->stop_pipe, O_CLOEXEC)) {
+		int e = -errno;
+		close(m->fd);
+		free(b);
+		return e;
+	}
+	if (pthread_create(&m->th, NULL, browse_thread, b)) {
+		close(m->fd);
+		close(m->stop_pipe[0]);
+		close(m->stop_pipe[1]);
+		free(b);
+		return -EAGAIN;
+	}
+	*out = b;
+	return 0;
+}
+
+int mdns_browse_list(struct mdns_browser *b, struct mdns_found *out, int max)
+{
+	int n = 0;
+	uint64_t now = now_us();
+	pthread_mutex_lock(&b->mu);
+	for (int i = 0; i < MAX_FOUND && n < max; i++) {
+		if (b->list[i].expires_us && b->list[i].expires_us < now)
+			b->list[i].expires_us = 0;
+		if (b->list[i].expires_us)
+			out[n++] = b->list[i].f;
+	}
+	pthread_mutex_unlock(&b->mu);
+	return n;
+}
+
+void mdns_browse_stop(struct mdns_browser *b)
+{
+	if (!b)
+		return;
+	(void)!write(b->m.stop_pipe[1], "x", 1);
+	pthread_join(b->m.th, NULL);
+	close(b->m.fd);
+	close(b->m.stop_pipe[0]);
+	close(b->m.stop_pipe[1]);
+	pthread_mutex_destroy(&b->mu);
+	free(b);
+}

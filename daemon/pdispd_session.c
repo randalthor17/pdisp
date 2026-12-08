@@ -288,6 +288,14 @@ int acquire_peer(struct pdispd *x, struct conn *c, uint64_t deadline_us)
 			      and the network are both watched when both are on */
 			if (pdispd_stop)
 				return -ECANCELED;
+			discovery_apply(x);
+			if (initiate_pending(x)) { /* the PC's user chose a device to pair with or connect to */
+				if (initiate_connection(x, c)) {
+					x->usb_conn = false;
+					return 0;
+				}
+				continue;
+			}
 			if (atomic_exchange(&x->disconnect_req, 0))
 				return -ECONNABORTED; /* a client asked to remove the monitor that is waiting for a lost
 							 device */
@@ -313,7 +321,14 @@ int acquire_peer(struct pdispd *x, struct conn *c, uint64_t deadline_us)
 			} else {
 				service_display(x);
 			}
-			if (x->C.usb) {
+			if (x->C.usb && !atomic_load(&x->usb_on)) {
+				ctl_set_usb_state(x, "off"); /* switched off: no cable is looked for */
+				if (x->lfd < 0)
+					poll(NULL, 0,
+					     200); /* a cable is all this daemon serves: nothing else to wait on */
+			} else if (x->C.usb) {
+				if (!strcmp(x->cs.usb_state, "off"))
+					ctl_set_usb_state(x, "waiting"); /* just switched on */
 				int rd, wr;
 				int e = usblink_open(x->lfd >= 0 ? 300 : 500, x->C.usb_vid,
 						     (const volatile int *)&pdispd_stop, &c->link, &rd, &wr);
@@ -453,19 +468,29 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 	const uint8_t *payload;
 	size_t plen;
 	struct proto_hello hello;
-	if (net_ctl_recv(ctl, &type, &payload, &plen, x->usb_conn ? 120000 : 10000) != 1 || type != PROTO_CTL_HELLO ||
-	    proto_hello_decode(payload, plen, &hello) != 0) {
+	if (c->have_hello) { /* a connection the PC started: the device's HELLO came with its answer */
+		hello = c->hello;
+	} else if (net_ctl_recv(ctl, &type, &payload, &plen, x->usb_conn ? 120000 : 10000) != 1 ||
+		   type != PROTO_CTL_HELLO || proto_hello_decode(payload, plen, &hello) != 0) {
 		LOG("no valid HELLO from the phone");
 		return END_REJECTED;
 	}
 	LOG("phone '%s': %ux%u at %u dpi, %u refresh rates", hello.device_name, hello.native_width, hello.native_height,
 	    hello.density_dpi, hello.n_refresh);
-	if (!x->C.insecure && !authorize(x, ctl, &c->dev, x->ks_path))
-		return END_REJECTED;
 	if (hello.proto_min > PROTO_VERSION || hello.proto_max < PROTO_VERSION) {
 		reject(ctl, 1, "no common protocol version");
 		return END_REJECTED;
 	}
+	if (hello.purpose == PROTO_PURPOSE_PAIR) { /* only the one-time trust step: no session, no monitor */
+		if (x->C.insecure)
+			reject(ctl, 2, "pairing needs the secure protocol");
+		else
+			pair_device(x, ctl, &c->dev, x->ks_path);
+		return END_REJECTED; /* nobody was served: a monitor kept for a lost device is as it was */
+	}
+	if (!x->C.insecure && !c->consented &&
+	    !authorize_connect(x, ctl, &c->dev, x->ks_path)) /* consented: the PC's user started it */
+		return END_REJECTED;
 	/* the video codec: what the phone can decode, within what this PC allows (the encoder is opened in bring_up,
 	 * which may find the GPU cannot do the best one) */
 	unsigned codec_set = x->C.codecs & codec_set_from_offers(hello.codecs, hello.n_codecs);
@@ -609,7 +634,8 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 	if (pdispd_stop)
 		return END_STOP;
 	if (!(ready && have_peer)) {
-		LOG("the phone did not finish setting up");
+		LOG("the phone did not finish setting up (READY %s, first datagram %s)", ready ? "seen" : "missing",
+		    have_peer ? "seen" : "missing");
 		return END_LINK;
 	}
 	char addr[64];
@@ -648,7 +674,7 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 		x->D.iv_pass_start_us = now;
 		if (atomic_exchange(&x->disconnect_req, 0)) {
 			LOG("a client asked to end the session");
-			end = END_USER;
+			end = END_PC_USER;
 			break;
 		}
 		if (now - last_pub >= 1000000) {
@@ -750,8 +776,20 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 						proto_close_decode(payload, plen, &cl) == 0 ? cl.reason : 0;
 					LOG("the phone closed the session (%s)", why_closed == 1   ? "its screen locked"
 										 : why_closed == 3 ? "error"
-												   : "on purpose");
+										 : why_closed == PROTO_CLOSE_USER
+											 ? "the user chose Disconnect"
+											 : "it left the app");
 					end = why_closed == 1 ? END_LOCK : why_closed == 3 ? END_LINK : END_USER;
+					done = 1;
+					break;
+				}
+				if (type == PROTO_CTL_FORGET &&
+				    !x->C.insecure) { /* the device forgot this PC: forget it back */
+					char fp[IDENTITY_FINGERPRINT_LEN];
+					identity_fingerprint(c->dev.pub, fp);
+					int removed = keystore_remove(x->ks_path, fp);
+					LOG("the device forgot this PC: removed its key (%d removed)", removed);
+					end = END_USER;
 					done = 1;
 					break;
 				}
@@ -1020,10 +1058,23 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 	       (unsigned long long)x->D.reconfigs, (unsigned long long)x->D.pongs, (unsigned long long)x->D.auth_drops,
 	       x->touch_events_applied);
 	fflush(stdout);
-	if (end == END_STOP) { /* tell the phone we are going away on purpose */
-		uint8_t cb[64];
+	if (end == END_STOP || end == END_PC_USER) { /* tell the phone why, so it knows whether to come back */
+		uint8_t cb[256];
 		struct proto_close cl;
 		memset(&cl, 0, sizeof cl);
+		if (end == END_PC_USER && atomic_exchange(&x->forget_notify, 0))
+			net_ctl_send(ctl, PROTO_CTL_FORGET, NULL,
+				     0);  /* the PC removed this device: it should forget the PC too */
+		if (end == END_PC_USER) { /* Disconnect on the PC: final */
+			cl.reason = PROTO_CLOSE_USER;
+			snprintf(cl.text, sizeof cl.text, "the PC ended the session");
+		} else if (pdispd_stop == SIGINT) { /* Ctrl-C by hand: final */
+			cl.reason = PROTO_CLOSE_USER;
+			snprintf(cl.text, sizeof cl.text, "the PC was stopped");
+		} else { /* SIGTERM: a stop and a restart look the same, so the phone retries for a while */
+			cl.reason = PROTO_CLOSE_GOING_AWAY;
+			snprintf(cl.text, sizeof cl.text, "the PC is shutting down");
+		}
 		int cn = proto_close_encode(&cl, cb, sizeof cb);
 		if (cn > 0)
 			net_ctl_send(ctl, PROTO_CTL_CLOSE, cb, (size_t)cn);
@@ -1040,6 +1091,62 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 	if (x->pendev)
 		pen_release_all(x->pendev);
 	return end;
+}
+
+/* The mDNS announcement follows the discovery switch (a client can flip it at run time): started when it is on and the
+ * PC listens on the network, stopped when it goes off. Called from the loops that wait, so the change takes effect
+ * within a fraction of a second. */
+static void announce_start(struct pdispd *x)
+{
+	char host[64] = "", label[64] = "pdisp", inst[64], fp[IDENTITY_FINGERPRINT_LEN], fptxt[40];
+	gethostname(host, sizeof host - 1);
+	size_t j = 5;
+	for (const char *h = host; *h && j < sizeof label - 1; h++) { /* a DNS label: letters, digits and hyphens */
+		if (j == 5)
+			label[j++] = '-';
+		label[j++] = (*h >= 'A' && *h <= 'Z')				      ? *h + 32
+			     : ((*h >= 'a' && *h <= 'z') || (*h >= '0' && *h <= '9')) ? *h
+										      : '-';
+	}
+	label[j] = 0;
+	snprintf(inst, sizeof inst, "pdisp on %s", host[0] ? host : "this PC");
+	const char *txt[3] = {"v=1", NULL, NULL};
+	if (!x->C.insecure) {
+		identity_fingerprint(x->id.pub, fp);
+		snprintf(fptxt, sizeof fptxt, "fp=%s", fp);
+		txt[1] = fptxt;
+	}
+	struct mdns_svc ms;
+	mdns_svc_init(&ms, inst, label, (uint16_t)x->C.port, txt);
+	int me = mdns_start(&ms, &x->mdns);
+	if (me == 0)
+		LOG("announcing \"%s\" on the local network (mDNS)", inst);
+	else
+		LOG("not announcing on the local network: %s", strerror(-me));
+}
+
+void discovery_apply(struct pdispd *x)
+{
+	/* the PC looks for devices that announce themselves while discovery is on (the same switch as its own
+	 * announcement) */
+	pthread_mutex_lock(&x->initiate_mu);
+	if (atomic_load(&x->discovery_on) && !x->browser && !x->C.insecure) {
+		if (mdns_browse_start(MDNS_DEVICE_SERVICE, &x->browser) != 0)
+			x->browser = NULL;
+	} else if (!atomic_load(&x->discovery_on) && x->browser) {
+		mdns_browse_stop(x->browser);
+		x->browser = NULL;
+	}
+	pthread_mutex_unlock(&x->initiate_mu);
+	const bool want = x->lfd >= 0 && !x->C.no_mdns && atomic_load(&x->discovery_on);
+	if (want && !x->mdns) {
+		announce_start(x);
+	} else if (!want && x->mdns) {
+		mdns_stop(x->mdns);
+		x->mdns = NULL;
+		LOG("no longer announcing on the local network");
+		ctl_publish(x);
+	}
 }
 
 int run_session(struct pdispd *x, double run_secs)
@@ -1075,34 +1182,7 @@ int run_session(struct pdispd *x, double run_secs)
 			return 1;
 		}
 		LOG("listening on port %u", x->C.port);
-		if (!x->C.no_mdns) {
-			char host[64] = "", label[64] = "pdisp", inst[64], fp[IDENTITY_FINGERPRINT_LEN], fptxt[40];
-			gethostname(host, sizeof host - 1);
-			size_t j = 5;
-			for (const char *h = host; *h && j < sizeof label - 1;
-			     h++) { /* a DNS label: letters, digits and hyphens */
-				if (j == 5)
-					label[j++] = '-';
-				label[j++] = (*h >= 'A' && *h <= 'Z')				      ? *h + 32
-					     : ((*h >= 'a' && *h <= 'z') || (*h >= '0' && *h <= '9')) ? *h
-												      : '-';
-			}
-			label[j] = 0;
-			snprintf(inst, sizeof inst, "pdisp on %s", host[0] ? host : "this PC");
-			const char *txt[3] = {"v=1", NULL, NULL};
-			if (!x->C.insecure) {
-				identity_fingerprint(x->id.pub, fp);
-				snprintf(fptxt, sizeof fptxt, "fp=%s", fp);
-				txt[1] = fptxt;
-			}
-			struct mdns_svc ms;
-			mdns_svc_init(&ms, inst, label, (uint16_t)x->C.port, txt);
-			int me = mdns_start(&ms, &x->mdns);
-			if (me == 0)
-				LOG("announcing \"%s\" on the local network (mDNS)", inst);
-			else
-				LOG("not announcing on the local network: %s", strerror(-me));
-		}
+		discovery_apply(x);
 	} else {
 		LOG("waiting for a tablet on USB");
 	}
@@ -1116,6 +1196,8 @@ int run_session(struct pdispd *x, double run_secs)
 		if (cpath[0] && strcmp(cpath, "none")) {
 			const struct control_ops ops = {.disconnect = op_disconnect,
 							.devices = op_devices,
+							.nearby = op_nearby,
+							.initiate = op_initiate,
 							.remove_device = op_remove_device,
 							.set_config = op_set_config,
 							.user = x};
@@ -1190,6 +1272,8 @@ int run_session(struct pdispd *x, double run_secs)
 	}
 	mdns_stop(x->mdns);
 	x->mdns = NULL;
+	mdns_browse_stop(x->browser);
+	x->browser = NULL;
 	teardown_output(x);
 	control_stop();
 	if (x->lfd >= 0)

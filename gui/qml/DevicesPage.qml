@@ -7,14 +7,59 @@ Page {
     title: "Devices"
     property string removing: ""
     property string removingName: ""
+    // the paired device that is streaming right now (the state names the device the way it named itself)
+    function isConnected(d) { return !!Backend.state.session && Backend.state.session.device === d.name }
 
     headerRight: MIconButton { iconName: "refresh"; fallback: "↻"; tip: "Refresh"; enabled: Backend.connected; onClicked: Backend.refreshDevices() }
 
+    // what the pairing or connection that this PC started is doing (docs/protocol.md 2.3b)
+    MCard {
+        visible: Backend.connected && !!Backend.state.initiate
+        tone: "high"
+        padding: Theme.s4
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.s3
+            MIcon { name: "sync"; size: 22; color: Theme.fgSurfaceVariant }
+            MText { Layout.fillWidth: true; text: Backend.state.initiate || ""; kind: "body"; scale: "m"; wrapMode: Text.Wrap }
+        }
+    }
+
+    // devices that announced themselves on the network: this PC can start a pairing or a connection with them
+    MText { visible: Backend.connected && Backend.nearby.length > 0; text: "Nearby"; kind: "title"; scale: "m"; color: Theme.primary }
+    Repeater {
+        model: Backend.nearby
+        delegate: MCard {
+            tone: "normal"
+            padding: Theme.s4
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.s4
+                Rectangle { implicitWidth: 48; implicitHeight: 48; radius: 16; color: Theme.secondaryContainer
+                    MIcon { anchors.centerIn: parent; name: "tablet_android"; size: 26; color: Theme.fgSecondaryContainer } }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 0
+                    MText { Layout.fillWidth: true; text: modelData.name; kind: "title"; scale: "m"; elide: Text.ElideRight; wrapMode: Text.NoWrap }
+                    MText { Layout.fillWidth: true; text: modelData.address + (modelData.paired ? "  ·  paired" : "  ·  not paired"); kind: "label"; scale: "m"; color: Theme.fgSurfaceVariant; elide: Text.ElideRight; wrapMode: Text.NoWrap }
+                }
+                MButton { visible: !modelData.paired; text: "Pair"; kind: "tonal"; enabled: !Backend.state.initiate; onClicked: Backend.pairDevice(modelData.address) }
+                MButton { visible: modelData.paired; text: "Connect"; kind: "filled"; enabled: !Backend.state.initiate && !Backend.state.session; onClicked: Backend.connectDevice(modelData.address) }
+            }
+        }
+    }
+
     MText {
-        visible: !Backend.connected || Backend.devices.length > 0
+        visible: Backend.connected && Backend.devices.length > 0
         Layout.fillWidth: true
         color: Theme.fgSurfaceVariant
-        text: Backend.connected ? "These devices may use this PC as a monitor without asking." : "The list comes from the daemon, which is not running."
+        text: "Paired devices. Each connection is still asked of you, every time."
+    }
+    MText {
+        visible: !Backend.connected
+        Layout.fillWidth: true
+        color: Theme.fgSurfaceVariant
+        text: "The list comes from the daemon, which is not running."
     }
 
     MCard {
@@ -28,7 +73,7 @@ Page {
                 MIcon { anchors.centerIn: parent; name: "tablet_android"; size: 36; color: Theme.fgSecondaryContainer } }
             MText { Layout.fillWidth: true; text: "No device yet"; kind: "title"; scale: "l"; horizontalAlignment: Text.AlignHCenter }
             MText { Layout.fillWidth: true; color: Theme.fgSurfaceVariant; horizontalAlignment: Text.AlignHCenter
-                text: "The first time a phone or tablet connects, a window asks whether to allow it. Devices you allow always show up here." }
+                text: "A phone or tablet pairs once: its app's Pair button, or Pair on a device listed under Nearby, then a window asks you to compare the code. Paired devices show up here." }
         }
     }
 
@@ -46,9 +91,11 @@ Page {
                     Layout.fillWidth: true
                     spacing: 0
                     MText { Layout.fillWidth: true; text: modelData.name; kind: "title"; scale: "m"; elide: Text.ElideRight; wrapMode: Text.NoWrap }
+                    MText { visible: page.isConnected(modelData); text: "Connected"; kind: "label"; scale: "m"; color: Theme.primary }
                     MText { Layout.fillWidth: true; text: modelData.fingerprint; font.family: "monospace"; kind: "label"; scale: "m"; color: Theme.fgSurfaceVariant; elide: Text.ElideRight; wrapMode: Text.NoWrap }
                 }
-                MIconButton { iconName: "delete"; fallback: "✕"; kind: "error"; tip: "Remove"
+                MButton { visible: page.isConnected(modelData); text: "Disconnect"; kind: "tonal"; onClicked: Backend.disconnectDevice() }
+                MIconButton { iconName: "delete"; fallback: "✕"; kind: "error"; tip: "Forget"
                     onClicked: { page.removing = modelData.fingerprint; page.removingName = modelData.name; confirm.open() } }
             }
         }
@@ -56,13 +103,13 @@ Page {
 
     MDialog {
         id: confirm
-        headline: "Remove this device?"
+        headline: "Forget this device?"
         iconName: "delete"
         MText { Layout.fillWidth: true; color: Theme.fgSurfaceVariant; horizontalAlignment: Text.AlignHCenter
-            text: "“" + page.removingName + "” will have to be approved again the next time it connects." }
+            text: "“" + page.removingName + "” will have to be paired again before it can connect. If it is connected now, it is disconnected and told to forget this PC too." }
         buttons: [
             MButton { text: "Cancel"; kind: "text"; onClicked: confirm.close() },
-            MButton { text: "Remove"; kind: "error"; onClicked: { Backend.removeDevice(page.removing); confirm.close() } }
+            MButton { text: "Forget"; kind: "error"; onClicked: { Backend.removeDevice(page.removing); confirm.close() } }
         ]
     }
 }

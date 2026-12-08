@@ -12,8 +12,8 @@
 volatile sig_atomic_t pdispd_stop;
 static void on_signal(int sig)
 {
-	(void)sig;
-	pdispd_stop = 1;
+	pdispd_stop = sig; /* which signal: Ctrl-C ends the session for good, SIGTERM (a service stop or restart) may be
+			      followed by a start */
 }
 
 uint64_t pdispd_t_start;
@@ -21,7 +21,8 @@ uint64_t pdispd_t_start;
 static void pdispd_init(struct pdispd *x)
 {
 	memset(x, 0, sizeof *x);
-	x->C = (struct config){.port = 47110,
+	x->C = (struct config){.connect_mode = PAIR_ASK,
+			       .port = 47110,
 			       .max_hz_mhz = 0, /* 0: auto, no cap: the best rate the device offers */
 			       .bitrate = 12000,
 			       .max_bitrate = 40000,
@@ -32,6 +33,9 @@ static void pdispd_init(struct pdispd *x)
 			       .grace_secs = 30,
 			       .codecs = CODEC_SET_ALL,
 			       .coded_percent = 100};
+	pthread_mutex_init(&x->initiate_mu, NULL);
+	atomic_store(&x->discovery_on, 1);
+	atomic_store(&x->usb_on, 1);
 	x->brightness = -1;
 	x->brightness_sent = -1;
 	x->lfd = -1;
@@ -65,6 +69,10 @@ static void usage(const char *argv0)
 		"  -K DIR      identity and authorized_keys directory (default ~/.config/pdisp)\n"
 		"  -P MODE     a device that is not authorised yet: ask (prompt on stdin, the default), accept (add "
 		"it: development)\n"
+		"  -Q MODE     what to do when a paired device asks to start a session: ask (the default: the user is "
+		"asked every time),\n"
+		"              accept (development, or a PC nobody sits at), deny. -P accept implies -Q accept unless "
+		"-Q is given\n"
 		"  -A COMMAND  with -P ask: run COMMAND (through sh) to ask the user instead of reading stdin; "
 		"PDISP_PEER_NAME, PDISP_PEER_KEY and PDISP_PAIR_CODE are set;\n"
 		"              exit status 0 allows the device for good, 2 this time only, anything else denies "
@@ -108,7 +116,7 @@ int main(int argc, char **argv)
 		x->C.refine_start_qp = (e = getenv("PDISP_REFINE_QP0")) ? (unsigned)atoi(e) : 22;
 		x->C.refine_rate_percent = (e = getenv("PDISP_REFINE_RATE_PCT")) ? (unsigned)atoi(e) : 50;
 	}
-	while ((opt = getopt(argc, argv, "p:n:t:N:m:R:b:B:r:c:s:d:S:g:uWV:K:P:A:H:F:C:TMIho")) != -1) {
+	while ((opt = getopt(argc, argv, "p:n:t:N:m:R:b:B:r:c:s:d:S:g:uWV:K:P:Q:A:H:F:C:TMIho")) != -1) {
 		switch (opt) {
 		case 'p':
 			x->C.port = (unsigned)atoi(optarg);
@@ -200,6 +208,19 @@ int main(int argc, char **argv)
 				return 2;
 			}
 			break;
+		case 'Q':
+			if (!strcmp(optarg, "ask"))
+				x->C.connect_mode = PAIR_ASK;
+			else if (!strcmp(optarg, "accept"))
+				x->C.connect_mode = PAIR_ACCEPT;
+			else if (!strcmp(optarg, "deny"))
+				x->C.connect_mode = PAIR_DENY;
+			else {
+				usage(argv[0]);
+				return 2;
+			}
+			x->cli_set |= CONF_Q;
+			break;
 		case 'I':
 			x->C.insecure = true;
 			break;
@@ -227,6 +248,9 @@ int main(int argc, char **argv)
 			return 2;
 		}
 	}
+	if (x->C.pair_mode == PAIR_ACCEPT && !(x->cli_set & CONF_Q))
+		x->C.connect_mode = PAIR_ACCEPT; /* -P accept is the development switch: it accepts everything, unless
+						    -Q says otherwise */
 	struct sigaction sa = {.sa_handler = on_signal};
 	sigaction(SIGINT, &sa, NULL);
 	sigaction(SIGTERM, &sa, NULL);
@@ -248,7 +272,10 @@ int main(int argc, char **argv)
 			while (waitpid(pid, &status, 0) < 0 && errno == EINTR && !pdispd_stop) {
 			}
 			if (pdispd_stop) {
-				kill(pid, SIGTERM);
+				kill(pid, pdispd_stop == SIGINT
+						  ? SIGINT
+						  : SIGTERM); /* the same signal: Ctrl-C ends the session for good, a
+								 stop may be followed by a start */
 				waitpid(pid, &status, 0);
 				break;
 			}

@@ -6,7 +6,7 @@ at any time without touching a stream.
 | Page | |
 |---|---|
 | **Status** | Is the daemon running (with a Start button if not), who is connected, over which transport, the picture size and rate, pictures per second, bitrate, lost frames, send queue, the device's decode time, how long it has been connected, and Disconnect. While a lost device's monitor is kept, a button removes it at once. A Connections card shows whether USB and Wi-Fi are on. |
-| **Devices** | The paired devices (name, key fingerprint) with Remove, and Refresh. |
+| **Devices** | **Nearby**: devices that announced themselves on the network (name, address, paired or not), each with **Pair** (not paired) or **Connect** (paired): the PC opens the connection and the device's user answers (docs/protocol.md 2.3b); a line shows what that connection is doing. Then the paired devices (name, key fingerprint) with Remove, and Refresh. Each connection is asked of the PC's user every time (the dialog says Pair or Connect). The two switches on the Settings page (discovery, USB) apply at once. |
 | **Settings** | Highest refresh rate (Auto or a ceiling), starting and highest bitrate, still-picture sharpening, the video codec (Automatic, HEVC or H.264), how long a lost device's monitor is kept. Saved by the daemon (`pdispd.conf`) and used from the next connection. Port, USB and the pairing mode are daemon options, not GUI settings. |
 | **Pairing dialog** | When an unknown device connects: its name, the code to compare with the one on its screen, its fingerprint, and Allow always / Allow this time / Deny. Refused after 90 s. The window comes up by itself, and a tray notification says so. |
 
@@ -15,7 +15,7 @@ Without a daemon connection the window says so and offers `systemctl --user star
 ## Running it
 - `pdisp gui` opens the window. `pdisp gui --background` starts it in the tray only (the NixOS module does this as the user service `pdisp-gui`, after `pdispd`).
 - Closing the window hides it when a tray is available (a StatusNotifier host: DankMaterialShell, KDE, waybar's tray, ...), and quits when there is none.
-- With a GUI connected, new devices are approved there. With none, the daemon falls back to the prompt command (`pdisp-pair-prompt`, a notification) or the terminal.
+- With a GUI connected, pairing and connection requests are answered there: a pairing shows the code to compare (Refuse or Pair), a connection asks Refuse or Connect. With none, the daemon falls back to the prompt command (`pdisp-pair-prompt`, a notification) or the terminal.
 - `--socket PATH` for a daemon with another control socket. For tests: `--screenshot FILE [--page N] [--delay MS]` writes the window to a PNG and quits (works with
   `QT_QPA_PLATFORM=offscreen`), `--test-answer always|once|deny` answers pairing requests by itself.
 

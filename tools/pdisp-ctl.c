@@ -2,11 +2,14 @@
  *   pdisp [-s SOCKET] status               one line: the daemon's state as JSON
  *   pdisp [-s SOCKET] watch [N]            print events as they come (N lines, default: until interrupted)
  *   pdisp [-s SOCKET] devices              the paired devices
- *   pdisp [-s SOCKET] remove FINGERPRINT   revoke one (a prefix of at least 4 characters)
- *   pdisp [-s SOCKET] set KEY VALUE        change a setting (refresh_cap_hz, bitrate_kbps, max_bitrate_kbps,
- * grace_secs, refine_frames, codecs, coded_scale_percent) pdisp [-s SOCKET] disconnect           end the session and remove the monitor
- *   pdisp [-s SOCKET] pairing [SECS]       listen for pairing requests and print them (and the answers); SECS default
- * 30 pdisp [-s SOCKET] answer ID always|once|deny The exit status is 0 if the daemon said ok. */
+ *   pdisp [-s SOCKET] nearby               devices that announced themselves on the network (name, address, paired or
+ * not) pdisp [-s SOCKET] pair-device HOST:PORT      pair with a device found on the network (its user accepts, you
+ * confirm the code) pdisp [-s SOCKET] connect-device HOST:PORT   start a session with a paired device (its user
+ * accepts) pdisp [-s SOCKET] remove FINGERPRINT   revoke one (a prefix of at least 4 characters) pdisp [-s SOCKET] set
+ * KEY VALUE        change a setting (refresh_cap_hz, bitrate_kbps, max_bitrate_kbps, grace_secs, refine_frames, codecs,
+ * coded_scale_percent) pdisp [-s SOCKET] disconnect           end the session and remove the monitor pdisp [-s SOCKET]
+ * pairing [SECS]       listen for pairing requests and print them (and the answers); SECS default 30 pdisp [-s SOCKET]
+ * answer ID always|once|deny The exit status is 0 if the daemon said ok. */
 #include <errno.h>
 #include <poll.h>
 #include <stdio.h>
@@ -78,8 +81,10 @@ int ctl_main(int argc, char **argv)
 		a += 2;
 	}
 	if (a >= argc) {
-		fprintf(stderr, "usage: pdisp [-s SOCKET] status|watch|devices|remove|set|disconnect|pairing|answer "
-				"... (see the top of tools/pdisp-ctl.c)\n");
+		fprintf(stderr,
+			"usage: pdisp [-s SOCKET] "
+			"status|watch|devices|nearby|pair-device|connect-device|remove|set|disconnect|pairing|answer "
+			"... (see the top of tools/pdisp-ctl.c)\n");
 		return 2;
 	}
 	char path[104]; /* a socket path is at most 107 characters */
@@ -147,6 +152,11 @@ int ctl_main(int argc, char **argv)
 	}
 	if (!strcmp(cmd, "devices"))
 		snprintf(req, sizeof req, "{\"cmd\":\"devices\",\"req\":\"1\"}");
+	else if (!strcmp(cmd, "nearby"))
+		snprintf(req, sizeof req, "{\"cmd\":\"nearby\",\"req\":\"1\"}");
+	else if ((!strcmp(cmd, "pair-device") || !strcmp(cmd, "connect-device")) && a + 1 < argc)
+		snprintf(req, sizeof req, "{\"cmd\":\"%s\",\"address\":\"%s\",\"req\":\"1\"}",
+			 !strcmp(cmd, "pair-device") ? "pair_device" : "connect_device", argv[a + 1]);
 	else if (!strcmp(cmd, "disconnect"))
 		snprintf(req, sizeof req, "{\"cmd\":\"disconnect\",\"req\":\"1\"}");
 	else if (!strcmp(cmd, "remove") && a + 1 < argc)

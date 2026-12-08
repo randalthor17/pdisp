@@ -12,7 +12,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define PROTO_VERSION 2
+#define PROTO_VERSION 3
 #define PROTO_MAX_CTL_PAYLOAD (1u << 20)
 
 #define PROTO_NAME_MAX 64 /* device_name, including the terminating NUL */
@@ -36,6 +36,17 @@ enum proto_ctl_type {
 		0x0005, /* one Noise handshake message (the only frames sent before the channel is encrypted) */
 	PROTO_CTL_PAIRING_REQUIRED =
 		0x0006, /* PC to phone: this phone is not authorised yet; approve it on the PC (compare the codes) */
+	PROTO_CTL_PAIRED = 0x0007, /* PC to phone, after a HELLO with purpose PAIR: the PC's user accepted and the PC
+				      stored this device's key; the connection then ends */
+	PROTO_CTL_CONNECT_PENDING = 0x0008, /* PC to phone, after a HELLO with purpose CONNECT: the PC is asking its
+					       user to accept this connection (SETUP or REJECT follows) */
+	PROTO_CTL_INTENT =
+		0x0009, /* from the side that opened the connection when that is the PC: what it wants (pair or
+			   connect). The device answers ACCEPT (a pairing), HELLO (a connection) or REJECT */
+	PROTO_CTL_ACCEPT = 0x000a, /* device to PC: the device's user accepted the pairing; the PC's user confirms the
+				      code next, then PAIRED */
+	PROTO_CTL_FORGET = 0x000b, /* either side, while a session is up: I have forgotten your pairing, forget mine.
+				      The receiver removes the sender's key and the session ends */
 	PROTO_CTL_RECONFIGURE = 0x0010,
 	PROTO_CTL_RECONFIGURE_ACK = 0x0011,
 	PROTO_CTL_DISPLAY_CHANGED = 0x0012,
@@ -69,6 +80,13 @@ struct proto_codec_offer {
 	uint32_t max_refresh_mhz;
 };
 
+/* What a HELLO asks for. Pairing (exchanging and remembering keys) and connecting (starting a session with a paired
+ * device) are two steps; the PC's user is asked for each, every time. */
+enum proto_purpose {
+	PROTO_PURPOSE_CONNECT = 0, /* start a session: the key must already be paired */
+	PROTO_PURPOSE_PAIR = 1 /* only pair: no virtual monitor is made, the connection ends when the answer is sent */
+};
+
 struct proto_hello {
 	uint16_t proto_min, proto_max;
 	char device_name[PROTO_NAME_MAX];
@@ -83,6 +101,7 @@ struct proto_hello {
 	uint8_t max_touch_points;
 	uint16_t max_udp_payload;
 	char app_version[PROTO_VERSION_STR_MAX];
+	uint8_t purpose; /* enum proto_purpose */
 };
 
 /* The part of SETUP that RECONFIGURE repeats. */
@@ -110,7 +129,8 @@ struct proto_setup {
 
 struct proto_reject {
 	uint16_t reason; /* 1 no common version, 2 not authorised, 3 busy, 4 unsupported display, 5 pairing denied, 6
-			    pairing timed out */
+			    pairing timed out, 7 not paired (pair first), 8 the PC's user refused the connection, 9 the
+			    PC's user did not answer in time */
 	char text[PROTO_TEXT_MAX];
 };
 
@@ -121,8 +141,39 @@ struct proto_cursor_shape {
 	const uint8_t *argb; /* width * height * 4 bytes; points into the decoded buffer */
 };
 
+/* Why a side ends a session (CLOSE). The reason tells the other side whether to try again. */
+enum proto_close_reason {
+	PROTO_CLOSE_NORMAL = 0, /* the phone left the foreground (Back, a system screen): it comes back by itself; the
+				   PC removes the monitor */
+	PROTO_CLOSE_LOCK =
+		1, /* the phone's screen locked: it reconnects when the screen is back; the PC removes the monitor */
+	PROTO_CLOSE_REPLACED = 2, /* another device took the session */
+	PROTO_CLOSE_ERROR =
+		3, /* the sender hit an error: the other side keeps the monitor for the grace period and may retry */
+	PROTO_CLOSE_USER = 4, /* the user ended it on purpose (Disconnect on either side): final, nobody retries */
+	PROTO_CLOSE_GOING_AWAY =
+		5 /* the PC is shutting down and may be back (a service restart): retry for a bounded time */
+};
+
+/* How long a device that received a CLOSE from the PC keeps trying to reconnect: 0 not at all, PROTO_RETRY_AS_LOST the
+ * way it retries a lost link (no limit of its own), else seconds. An unknown reason counts as a lost link, so a newer
+ * PC never makes an older app give up or insist. */
+#define PROTO_RETRY_AS_LOST (-1)
+#define PROTO_GOING_AWAY_RETRY_SECS 60
+int proto_close_retry_secs(uint16_t reason);
+
+/* INTENT: a connection that the PC opens (to a device it found on the network). The roles of the handshake follow who
+ * opened the connection; the roles of the video do not: the PC still sends it. Both users are asked, every time: the
+ * device's by the app, the PC's by what started it. */
+struct proto_intent {
+	uint8_t purpose;	   /* enum proto_purpose */
+	char name[PROTO_NAME_MAX]; /* the PC's name, for the device's screen */
+};
+int proto_intent_encode(const struct proto_intent *m, uint8_t *out, size_t cap);
+int proto_intent_decode(const uint8_t *buf, size_t len, struct proto_intent *m);
+
 struct proto_close {
-	uint16_t reason; /* 0 normal, 1 screen lock, 2 replaced by another phone, 3 error */
+	uint16_t reason; /* enum proto_close_reason */
 	char text[PROTO_TEXT_MAX];
 };
 

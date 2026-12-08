@@ -42,7 +42,7 @@ static struct {
 	bool pair_done_pending;
 	char pair_done_msg[160];
 	unsigned pair_id, pair_code;
-	char pair_name[64], pair_fp[40];
+	char pair_name[64], pair_fp[40], pair_kind[8]; /* kind: "pair" or "connect" */
 	int pair_answer;
 	struct client cl[MAX_CLIENTS];
 	atomic_bool quit; /* set by control_stop, read by the server thread */
@@ -122,7 +122,12 @@ static const char *state_json(char *out, size_t cap, const struct ctl_state *s)
 	jw_int(&w, "refine_frames", s->refine_frames);
 	jw_int(&w, "coded_scale_percent", s->coded_scale_percent);
 	jw_str(&w, "codecs", s->codecs);
+	jw_bool(&w, "discovery", s->discovery);
+	jw_bool(&w, "usb_enabled", s->usb_enabled);
+	jw_bool(&w, "usb_capable", s->usb_capable);
 	jw_obj_end(&w);
+	if (s->initiate[0])
+		jw_str(&w, "initiate", s->initiate);
 	jw_obj_end(&w);
 	return jw_done(&w);
 }
@@ -234,6 +239,26 @@ static void handle_line(struct client *c, const char *line)
 			reply(c, &req, cmd, true, NULL, &w);
 		else
 			reply(c, &req, cmd, false, "too many devices to list", NULL);
+	} else if (!strcmp(cmd, "nearby")) {
+		char b[4096];
+		struct jw w;
+		jw_init(&w, b, sizeof b);
+		jw_obj_begin(&w);
+		if (G.ops.nearby)
+			G.ops.nearby(G.ops.user, &w);
+		jw_obj_end(&w);
+		if (jw_done(&w))
+			reply(c, &req, cmd, true, NULL, &w);
+		else
+			reply(c, &req, cmd, false, "too many devices to list", NULL);
+	} else if (!strcmp(cmd, "pair_device") || !strcmp(cmd, "connect_device")) {
+		const char *addr = json_get(&req, "address");
+		char err[96] = "";
+		int e = (addr && G.ops.initiate)
+				? G.ops.initiate(G.ops.user, addr, !strcmp(cmd, "pair_device") ? 1 : 0, err, sizeof err)
+				: -EINVAL;
+		reply(c, &req, cmd, e == 0, e == 0 ? NULL : (err[0] ? err : "give the address of a device (host:port)"),
+		      NULL);
 	} else if (!strcmp(cmd, "remove_device")) {
 		const char *fp = json_get(&req, "fingerprint");
 		int n = (fp && G.ops.remove_device) ? G.ops.remove_device(G.ops.user, fp) : -EINVAL;
@@ -287,6 +312,7 @@ static void announce_pairing(void)
 	jw_obj_begin(&w);
 	jw_str(&w, "event", "pairing");
 	jw_int(&w, "id", G.pair_id);
+	jw_str(&w, "kind", G.pair_kind);
 	jw_str(&w, "name", G.pair_name);
 	jw_str(&w, "fingerprint", G.pair_fp);
 	char code[16];
@@ -521,7 +547,7 @@ void control_publish(const struct ctl_state *s)
 		wake();
 }
 
-int control_pair_ask(const char *name, const char *fingerprint, unsigned code, int timeout_ms,
+int control_pair_ask(const char *kind, const char *name, const char *fingerprint, unsigned code, int timeout_ms,
 		     const volatile sig_atomic_t *stop)
 {
 	if (!G.running)
@@ -534,6 +560,7 @@ int control_pair_ask(const char *name, const char *fingerprint, unsigned code, i
 	static unsigned next_id = 1;
 	G.pair_id = next_id++;
 	G.pair_code = code;
+	snprintf(G.pair_kind, sizeof G.pair_kind, "%s", kind);
 	snprintf(G.pair_name, sizeof G.pair_name, "%s", name);
 	snprintf(G.pair_fp, sizeof G.pair_fp, "%s", fingerprint);
 	G.pair_pending = true;

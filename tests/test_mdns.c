@@ -114,5 +114,48 @@ int main(void)
 	assert(!mdns_query_matches(q, n, &s)); /* a response is not a query */
 	assert(!mdns_query_matches(q, 5, &s)); /* truncated */
 	puts("mdns ok");
+
+	/* ---- finding devices: the query, and reading what answers */
+	uint8_t dq[300];
+	size_t dqn = mdns_build_query(dq, sizeof dq, MDNS_DEVICE_SERVICE);
+	assert(dqn > 12 && u16(dq + 2) == 0 && u16(dq + 4) == 1 && u16(dq + 6) == 0); /* a query with one question */
+	assert(dq[12] == strlen("_pdisp-device") && !memcmp(dq + 13, "_pdisp-device", dq[12]));
+	assert(u16(dq + dqn - 4) == 12 && u16(dq + dqn - 2) == 1);	   /* PTR, IN */
+	assert(mdns_build_query(dq, 10, MDNS_DEVICE_SERVICE) == 0); /* too small */
+
+	const char *dtxt[] = {"v=1", "fp=028e-3315-bc78-b1a5-8c06", NULL};
+	struct mdns_svc d;
+	mdns_svc_init(&d, "SM-X510", "pdisp-sm-x510", 41234, dtxt);
+	uint8_t resp[900];
+	size_t rn = mdns_build_response(resp, sizeof resp, &d, inet_addr("192.168.0.159"), 120);
+	assert(rn > 60);
+	struct mdns_found got[4];
+	bool gone[4];
+	uint32_t ttl[4];
+	/* the responder announces "_pdisp._tcp"; reading it as that service finds the instance with its port, address
+	 * and fingerprint */
+	int k = mdns_parse_found(resp, rn, MDNS_SERVICE, got, gone, ttl, 4);
+	assert(k == 1 && !gone[0] && ttl[0] == 120);
+	assert(!strcmp(got[0].instance, "SM-X510") && got[0].port == 41234 &&
+	       got[0].ipv4_be == inet_addr("192.168.0.159"));
+	assert(!strcmp(got[0].fp, "028e-3315-bc78-b1a5-8c06"));
+	/* another service type is not this one */
+	assert(mdns_parse_found(resp, rn, MDNS_DEVICE_SERVICE, got, gone, ttl, 4) == 0);
+	/* the goodbye: TTL 0, reported as gone */
+	size_t gn = mdns_build_response(resp, sizeof resp, &d, inet_addr("192.168.0.159"), 0);
+	k = mdns_parse_found(resp, gn, MDNS_SERVICE, got, gone, ttl, 4);
+	assert(k == 1 && gone[0] && ttl[0] == 0 && !strcmp(got[0].instance, "SM-X510"));
+	/* a query is not a response; garbage, a cut-off packet and an empty one are survived */
+	assert(mdns_parse_found(dq, dqn, MDNS_DEVICE_SERVICE, got, gone, ttl, 4) == 0);
+	uint8_t junk[200];
+	for (unsigned t = 0; t < 2000; t++) {
+		for (size_t j = 0; j < sizeof junk; j++)
+			junk[j] = (uint8_t)((t * 2654435761u >> (j % 24)) + j * 31u);
+		junk[2] = 0x84; /* looks like a response */
+		(void)mdns_parse_found(junk, sizeof junk, MDNS_SERVICE, got, gone, ttl, 4);
+	}
+	for (size_t cut = 0; cut < rn; cut += 7)
+		(void)mdns_parse_found(resp, cut, MDNS_SERVICE, got, gone, ttl, 4);
+	assert(mdns_parse_found(resp, 0, MDNS_SERVICE, got, gone, ttl, 4) == 0);
 	return 0;
 }

@@ -4,14 +4,18 @@ The virtual monitor belongs to the daemon, not to one connection. What happens t
 
 | What happened | Who notices, and how fast | The monitor |
 |---|---|---|
-| The phone disconnects on purpose (Disconnect, Back, leaving the app) | CLOSE reason 0 | removed **at once** |
+| The user chooses Disconnect on the phone | CLOSE reason 4 | removed **at once**; nobody retries |
+| The phone leaves the foreground (Back, a system screen) | CLOSE reason 0 | removed **at once**; the app reconnects by itself when it is back |
+| The user chooses Disconnect on the PC (the GUI, `pdisp disconnect`) | the PC sends CLOSE reason 4 | removed **at once**; the phone does not retry |
 | The phone's screen turns off or locks | CLOSE reason 1 | removed **at once** |
 | The cable is pulled, the app is killed, Wi-Fi drops | the control connection closes (immediately) or the USB device vanishes | kept for the **grace period** (`pdispd -g SECS`, default 30), then removed |
 | The phone goes silent (frozen, Wi-Fi dropped without a goodbye) | no datagram for 3 s, or no PONG for 8 s | kept for the grace period, which starts when the loss is noticed |
 | The phone comes back within the grace period | | the **same monitor** is reused: nothing changes for the compositor; a fresh session (new handshake, keys and keyframe) starts on it |
 | ... needing another size (it was rotated meanwhile) | | the monitor is reconfigured in place (the same hot-plug as a rotation) |
 | The phone comes back after the grace period | | a new monitor, with the same identity (EDID make, model, serial) |
-| The daemon stops or is restarted | | removed at once (its evdi device closes); the app keeps trying to reconnect, and a restarted daemon gets a new monitor with the same identity |
+| The daemon is stopped with Ctrl-C | CLOSE reason 4 | removed at once; the phone does not retry |
+| The daemon is stopped or restarted by the system (SIGTERM; a stop and a restart cannot be told apart) | CLOSE reason 5 | removed at once (its evdi device closes); the app retries for up to 60 s, and a restarted daemon gets a new monitor with the same identity |
+| The daemon dies without a goodbye (a crash, `kill -9`) | the control connection closes | gone with the daemon; the app retries as for a lost link |
 | A stranger fails the handshake, or an unauthorised device is refused | | untouched: a monitor waiting for its phone keeps waiting, with the same deadline |
 
 Why two different treatments: a phone that is *lost* will probably be back (a few seconds of Wi-Fi trouble, the device waking from sleep),

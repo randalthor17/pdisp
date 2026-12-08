@@ -9,13 +9,13 @@ object PdispNative {
 
     external fun nativeStart(
         host: String, port: Int, surface: Surface,
-        width: Int, height: Int, dpi: Int, refreshMhz: IntArray, name: String, identityDir: String, caps: Int, codecs: Int,
+        width: Int, height: Int, dpi: Int, refreshMhz: IntArray, name: String, identityDir: String, caps: Int, codecs: Int, purpose: Int,
     ): Long
 
     /** Same session over a USB accessory file descriptor (ownership passes to the native side). */
     external fun nativeStartUsb(
         fd: Int, surface: Surface,
-        width: Int, height: Int, dpi: Int, refreshMhz: IntArray, name: String, identityDir: String, caps: Int, codecs: Int,
+        width: Int, height: Int, dpi: Int, refreshMhz: IntArray, name: String, identityDir: String, caps: Int, codecs: Int, purpose: Int,
     ): Long
 
     /** The display size changed (rotation): the session reports it to the PC. */
@@ -33,10 +33,36 @@ object PdispNative {
     external fun nativeSetPalmRejection(handle: Long, enabled: Boolean, palmSizePx: Int)
 
     /** Stops the session and tells the PC why: 0 on purpose, 1 the screen locked, 3 error. */
+    /** A PC opened the connection (it found this device on the network): the accepted socket, and the same arguments as nativeStartUsb. */
+    external fun nativeStartAccepted(
+        fd: Int, surface: Surface,
+        width: Int, height: Int, dpi: Int, refreshMhz: IntArray, name: String, identityDir: String, caps: Int, codecs: Int,
+    ): Long
+
+    /** This device's user answered a PC that asks: 1 accept, 2 refuse. */
+    external fun nativeAnswer(handle: Long, answer: Int)
+
+    /** What the PC wants, once it has said: "pair" or "connect", a tab, its name; empty before. */
+    external fun nativeIntent(handle: Long): String
+
+    /** This device's key fingerprint (created on first use), for the announcement. */
+    external fun nativeFingerprint(dir: String): String
+
+    /** The user forgot the PC this session is with: its key goes now, and the PC is told when the session ends. */
+    external fun nativeForget(handle: Long)
+
+    /** Removes a PC's key by its fingerprint (forgotten while no session ran). Returns how many were removed. */
+    external fun nativeForgetKey(dir: String, fp: String): Int
+
+    /** The fingerprint of the PC this session is with, once the handshake is done; empty before. */
+    external fun nativePeerFingerprint(handle: Long): String
+
     external fun nativeStop(handle: Long, reason: Int)
 
     /** Why a finished session ended: 0 we stopped it, 1 the link failed (try again), 2 refused or impossible (do not retry). */
     external fun nativeEndKind(handle: Long): Int
+    /** After the PC closed the session: how many seconds to keep trying (0 not at all, -1 as for a lost link). */
+    external fun nativeRetrySecs(handle: Long): Int
     /** int[11]: stage (STAGE_*), the pairing code, then width, height, fps x 10, decoded, lost frames, IDR requests, touches sent, touches acknowledged, and the brightness the PC asked for (0..100, -1 for none). */
     external fun nativeInfo(handle: Long): IntArray
     external fun nativeStatus(handle: Long): String

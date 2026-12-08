@@ -30,7 +30,12 @@ struct ctl_state {
 	bool grace; /* the monitor is kept for a device that was lost */
 	/* settings, as they are now (the ones a client may change: see set_config) */
 	unsigned refresh_cap_hz, bitrate_kbps, max_bitrate_kbps, grace_secs, refine_frames, coded_scale_percent;
-	char codecs[16]; /* the codecs a session may use: "hevc,h264", "hevc" or "h264" */
+	char codecs[16];    /* the codecs a session may use: "hevc,h264", "hevc" or "h264" */
+	bool discovery;	    /* the PC announces itself on the network */
+	bool usb_enabled;   /* the daemon looks for USB cables (false also when it was not started with -u) */
+	bool usb_capable;   /* it was started with -u, so the USB switch means something */
+	char initiate[160]; /* what the connection the PC started is doing ("waiting for SM-X510 to accept", "refused"),
+			       empty when none */
 };
 
 struct control_ops {
@@ -39,6 +44,11 @@ struct control_ops {
 	int (*remove_device)(void *user, const char *prefix); /* number removed, or a negative errno */
 	/* change one setting and keep it for the next start; 0 or a negative errno with the reason in err */
 	int (*set_config)(void *user, const char *key, const char *value, char *err, size_t errcap);
+	int (*nearby)(void *user, struct jw *w); /* append "nearby":[{name,address,fingerprint,paired}]: devices that
+						    announced themselves */
+	/* start a pairing (purpose 1) or a connection (0) to the device at "host:port"; 0 or a negative errno with the
+	 * reason in err */
+	int (*initiate)(void *user, const char *address, int purpose, char *err, size_t errcap);
 	void *user;
 };
 
@@ -47,10 +57,10 @@ int control_start(const char *path, const struct control_ops *ops);
 void control_stop(void);
 void control_publish(const struct ctl_state *s);
 
-/* Asks the connected GUI to approve a device. Returns -2 if no client is listening for pairing requests (the caller
- * falls back to its own prompt), otherwise 'y' (always), 'o' (this time only), 'n' (deny), or -1 on timeout or when
- * *stop is set. */
-int control_pair_ask(const char *name, const char *fingerprint, unsigned code, int timeout_ms,
+/* Asks the connected GUI to approve a device. `kind` is "pair" (store its key for good) or "connect" (let this one
+ * session start). Returns -2 if no client is listening for requests (the caller falls back to its own prompt),
+ * otherwise 'y' (always), 'o' (this time only), 'n' (deny), or -1 on timeout or when *stop is set. */
+int control_pair_ask(const char *kind, const char *name, const char *fingerprint, unsigned code, int timeout_ms,
 		     const volatile sig_atomic_t *stop);
 
 #endif

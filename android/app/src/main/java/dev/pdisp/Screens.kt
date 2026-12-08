@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -82,8 +83,8 @@ private fun ago(ms: Long): String {
 
 @Composable
 fun HomeScreen(
-    c: SessionController, pcs: List<Pc>, onConnect: (Pc) -> Unit, onAdd: (String, String) -> Unit,
-    onRename: (Pc, String) -> Unit, onForget: (Pc) -> Unit, onSettings: () -> Unit,
+    c: SessionController, pcs: List<Pc>, onConnect: (Pc) -> Unit, onPair: (Pc) -> Unit, onAdd: (String, String) -> Unit,
+    onRename: (Pc, String) -> Unit, onUnpair: (Pc) -> Unit, onForget: (Pc) -> Unit, onSettings: () -> Unit,
     found: List<FoundPc> = emptyList(), onFound: (FoundPc) -> Unit = {},
 ) {
     var adding by remember { mutableStateOf(false) }
@@ -97,6 +98,16 @@ fun HomeScreen(
             IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, contentDescription = "Settings") }
         }
         Spacer(Modifier.height(8.dp))
+
+        c.notice?.let { n ->
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(n, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                    TextButton(onClick = { c.notice = null }, modifier = Modifier.align(Alignment.End)) { Text("Dismiss") }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
 
         c.problem?.let { p ->
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer), modifier = Modifier.fillMaxWidth()) {
@@ -113,9 +124,13 @@ fun HomeScreen(
             Column(Modifier.padding(16.dp)) {
                 Text("USB cable", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    c.usbHint ?: "Plug this device into the PC. If pdisp runs there, the monitor appears by itself. Nothing to set up on this screen.",
+                    c.usbHint ?: if (!c.usbAllowed) "USB is switched off in Settings." else if (c.usbPresent) "A PC is connected by cable. Pair this device with it once, then tap Connect: the PC asks its user to accept, every time." else "Plug this device into the PC (pdisp must be running there).",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp),
                 )
+                if (c.usbPresent) Row(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { c.pairUsb() }) { Text("Pair over USB") }
+                    FilledTonalButton(onClick = { c.connectUsbNow() }) { Text("Connect over USB") }
+                }
             }
         }
         Spacer(Modifier.height(20.dp))
@@ -128,7 +143,7 @@ fun HomeScreen(
                     Text("No PC yet", style = MaterialTheme.typography.titleSmall)
                     Text("1. Install and start pdisp on the PC (docs/install.md).", style = MaterialTheme.typography.bodyMedium)
                     Text("2. Wait a moment: it shows up here by itself. If it does not, find its address (for example 192.168.0.20).", style = MaterialTheme.typography.bodyMedium)
-                    Text("3. Tap it (or Add a PC and type the address). The first time, the PC asks you to approve this device.", style = MaterialTheme.typography.bodyMedium)
+                    Text("3. Tap Pair on it (or Add a PC and type the address). The PC's user approves, comparing the code. Then tap Connect; the PC asks every time.", style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
@@ -143,7 +158,7 @@ fun HomeScreen(
             }
             Spacer(Modifier.height(8.dp))
         }
-        for (pc in pcs) PcCard(pc, onClick = { onConnect(pc) }, onRename = { renaming = pc }, onForget = { onForget(pc) })
+        for (pc in pcs) PcCard(pc, onConnect = { onConnect(pc) }, onPair = { onPair(pc) }, onRename = { renaming = pc }, onUnpair = { onUnpair(pc) }, onForget = { onForget(pc) })
         Spacer(Modifier.height(8.dp))
         Button(onClick = { adding = true }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
             Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(20.dp))
@@ -157,19 +172,23 @@ fun HomeScreen(
 }
 
 @Composable
-private fun PcCard(pc: Pc, onClick: () -> Unit, onRename: () -> Unit, onForget: () -> Unit) {
+private fun PcCard(pc: Pc, onConnect: () -> Unit, onPair: () -> Unit, onRename: () -> Unit, onUnpair: () -> Unit, onForget: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
-    Card(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).clickable(onClick = onClick)) {
+    Card(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).clickable(onClick = if (pc.paired) onConnect else onPair)) {
         Row(Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(pc.name, style = MaterialTheme.typography.titleMedium)
                 Text(if (pc.name == pc.host) ago(pc.lastUsed) else "${pc.host}  ·  ${ago(pc.lastUsed)}", style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if (pc.paired) "Paired" else "Not paired", style = MaterialTheme.typography.labelMedium,
+                    color = if (pc.paired) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary)
             }
+            if (pc.paired) FilledTonalButton(onClick = onConnect) { Text("Connect") } else Button(onClick = onPair) { Text("Pair") }
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; onRename() })
+                    if (pc.paired) DropdownMenuItem(text = { Text("Forget the pairing") }, onClick = { menu = false; onUnpair() })
                     DropdownMenuItem(text = { Text("Remove from the list") }, onClick = { menu = false; onForget() })
                 }
             }
@@ -199,7 +218,7 @@ private fun AddPcDialog(onDismiss: () -> Unit, onAdd: (String, String) -> Unit) 
                 )
             }
         },
-        confirmButton = { TextButton(onClick = go, enabled = host.isNotBlank()) { Text("Connect") } },
+        confirmButton = { TextButton(onClick = go, enabled = host.isNotBlank()) { Text("Pair") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
@@ -228,6 +247,7 @@ fun ConnectingScreen(c: SessionController, onCancel: () -> Unit) {
         2 -> "Securing the connection"
         3 -> "Waiting for the PC to create the monitor"
         5 -> "Starting the video"
+        SessionController.STAGE_ACCEPT -> "Waiting for $name's user to accept this connection"
         SessionController.STAGE_RECONNECTING -> "Lost the PC. Reconnecting (attempt ${c.attempts})"
         else -> c.rawStatus.ifBlank { "Connecting" }
     }
@@ -257,14 +277,14 @@ fun PairingScreen(c: SessionController, onCancel: () -> Unit) {
     val code = c.pairCode ?: ""
     Page {
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Text("Approve this device", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
-            Text("A notification on $name asks whether this device may use it as a monitor. The code there must be the same as this one.",
+            Text("Pair with $name", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+            Text("A dialog on $name asks whether to pair with this device. Accept it only if the code there is the same as this one.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
                 modifier = Modifier.padding(top = 8.dp, bottom = 24.dp))
             Text(if (code.length == 6) code.substring(0, 3) + " " + code.substring(3) else code, fontSize = 56.sp, fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.height(8.dp))
-            Text("If the codes differ, choose Deny on the PC.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("If the codes differ, choose Refuse on the PC.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(32.dp))
             OutlinedButton(onClick = onCancel) { Text("Cancel") }
         }
@@ -286,6 +306,9 @@ fun SettingsScreen(c: SessionController, settings: Settings, onChange: (Settings
         SwitchRow("Full brightness", "While the monitor is showing, so it is as bright as the panel gets. Your normal brightness comes back afterwards.", settings.fullBrightness) { onChange(settings.copy(fullBrightness = it)) }
         SwitchRow("Palm rejection", "Ignore large contacts, such as a hand resting on the screen while writing with a pen.", settings.palmRejection) { onChange(settings.copy(palmRejection = it)) }
         SwitchRow("Show statistics", "Frame rate and lost frames in a corner while streaming.", settings.showStats) { onChange(settings.copy(showStats = it)) }
+        HorizontalDivider(Modifier.padding(vertical = 12.dp))
+        SwitchRow("Find PCs on the network", "Lists PCs that announce themselves, so one tap pairs or connects. Off: add a PC by its address.", settings.discovery) { onChange(settings.copy(discovery = it)) }
+        SwitchRow("Use the USB cable", "Pair and connect over a cable. Off: the USB card is hidden and nothing uses the cable.", settings.usb) { onChange(settings.copy(usb = it)) }
         HorizontalDivider(Modifier.padding(vertical = 12.dp))
         Text("Highest refresh rate", style = MaterialTheme.typography.titleMedium)
         Text("What this device offers the PC. The PC chooses from these, and by default stays at 60 Hz whatever you pick here; raise its limit with pdispd -R.",
@@ -352,10 +375,10 @@ fun StatsOverlay(s: Stats?) {
 
 /** Opened with Back while streaming: the stream owns every touch, so the controls live behind the system's own gesture. */
 @Composable
-fun StreamMenu(c: SessionController, settings: Settings, onChange: (Settings) -> Unit, onDismiss: () -> Unit, onDisconnect: () -> Unit) {
+fun StreamMenu(c: SessionController, settings: Settings, onChange: (Settings) -> Unit, onDismiss: () -> Unit, onDisconnect: () -> Unit, onForget: () -> Unit) {
     val s = c.stats
     val target = c.target
-    val who = if (target is Target.Host) target.pc.name else "USB"
+    val who = c.peerLabel()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Connected to $who") },
@@ -367,6 +390,7 @@ fun StreamMenu(c: SessionController, settings: Settings, onChange: (Settings) ->
                     Text("Show statistics", Modifier.weight(1f))
                     Switch(checked = settings.showStats, onCheckedChange = { onChange(settings.copy(showStats = it)) })
                 }
+                TextButton(onClick = onForget) { Text("Forget this PC and disconnect") }
                 Text("Press Back again to return to the stream.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp))
             }
@@ -383,4 +407,34 @@ private fun fpsText(fps: Float) = if (fps < 0.5f) "picture still" else "%.0f fps
 object BuildConfigInfo {
     fun version(ctx: android.content.Context): String =
         try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "?" } catch (_: Exception) { "?" }
+}
+
+/** A PC that found this device on the network opened a connection and asks: pair, or connect. The user answers every time. */
+@Composable
+fun AskScreen(c: SessionController) {
+    val a = c.ask
+    var left by remember { mutableStateOf(30) }
+    LaunchedEffect(a) { left = 30; while (left > 0) { kotlinx.coroutines.delay(1000); left-- } }
+    Page {
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            if (a == null) {
+                CircularProgressIndicator()
+            } else if (a.kind == "pair") {
+                Text("Pair with ${a.name}?", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+                Text("It found this device on the network and wants to pair. Accept only if the code below is the same as on the PC's dialog.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
+                Text(a.code.chunked(3).joinToString(" "), style = MaterialTheme.typography.displayMedium, letterSpacing = 4.sp, modifier = Modifier.padding(vertical = 24.dp))
+            } else {
+                Text("Connect to ${a.name}?", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+                Text("It is paired with this device and wants to use it as a second monitor now.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.padding(vertical = 8.dp))
+            }
+            Text("No answer in $left s refuses it.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(24.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedButton(onClick = { c.answerAsk(false) }) { Text("Refuse") }
+                if (a != null) Button(onClick = { c.answerAsk(true) }) { Text(if (a.kind == "pair") "Pair" else "Connect") }
+            }
+        }
+    }
 }

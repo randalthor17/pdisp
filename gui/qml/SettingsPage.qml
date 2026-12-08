@@ -83,6 +83,19 @@ Page {
             MStepper { from: 0; to: 600; step: 5; value: page.cfg.grace_secs !== undefined ? page.cfg.grace_secs : 30
                 format: function(v) { return v === 0 ? "Off" : v + " s" }; onMoved: function(v) { Backend.setConfig("grace_secs", v) } }
         }
+        Divider {}
+        Setting {
+            headline: "Let devices find this PC"
+            supporting: "Announces this PC on the local network so a device's app lists it. Off: a device has to be given the address. Takes effect at once; a running session goes on."
+            MSwitch { checked: page.cfg.discovery === true; onToggled: Backend.setConfigText("discovery", checked ? "on" : "off") }
+        }
+        Divider {}
+        Setting {
+            visible: page.cfg.usb_capable === true
+            headline: "Use USB cables"
+            supporting: "Looks for a device plugged in by cable. Off: no cable is touched or switched. Takes effect at once; a running session goes on."
+            MSwitch { checked: page.cfg.usb_enabled === true; onToggled: Backend.setConfigText("usb", checked ? "on" : "off") }
+        }
     }
 
     RowLayout {
@@ -91,6 +104,6 @@ Page {
         spacing: Theme.s3
         MIcon { name: "info"; size: 20; color: Theme.fgSurfaceVariant; Layout.alignment: Qt.AlignTop }
         MText { Layout.fillWidth: true; kind: "body"; scale: "s"; color: Theme.fgSurfaceVariant
-            text: "Changes apply from the next connection and are saved. The port, the USB option and how new devices are approved are set when the daemon starts (on NixOS in services.pdisp). Control socket: " + Backend.socketPath }
+            text: "Most changes apply from the next connection (the two switches above apply at once); all are saved. The port, whether USB is used at all and how new devices are approved are set when the daemon starts (on NixOS in services.pdisp). Control socket: " + Backend.socketPath }
     }
 }

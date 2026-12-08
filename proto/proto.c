@@ -208,6 +208,7 @@ int proto_hello_encode(const struct proto_hello *m, uint8_t *out, size_t cap)
 	w8(&w, m->max_touch_points);
 	w16(&w, m->max_udp_payload);
 	wstr(&w, m->app_version, PROTO_VERSION_STR_MAX);
+	w8(&w, m->purpose);
 	return wfinish(&w);
 }
 
@@ -244,7 +245,10 @@ int proto_hello_decode(const uint8_t *buf, size_t len, struct proto_hello *m)
 	m->max_touch_points = r8(&r);
 	m->max_udp_payload = r16(&r);
 	rstr(&r, m->app_version, PROTO_VERSION_STR_MAX);
+	m->purpose = r8(&r);
 	if (!r.err && m->orientation > 3)
+		r.err = -EINVAL;
+	if (!r.err && m->purpose > PROTO_PURPOSE_PAIR)
 		r.err = -EINVAL;
 	skip_tlvs(&r);
 	return rfinish(&r);
@@ -355,6 +359,41 @@ int proto_reject_decode(const uint8_t *buf, size_t len, struct proto_reject *m)
 	rstr(&r, m->text, PROTO_TEXT_MAX);
 	skip_tlvs(&r);
 	return rfinish(&r);
+}
+
+int proto_intent_encode(const struct proto_intent *m, uint8_t *out, size_t cap)
+{
+	if (m->purpose > PROTO_PURPOSE_PAIR)
+		return -EINVAL;
+	struct wr w = {out, cap, 0, 0};
+	w8(&w, m->purpose);
+	wstr(&w, m->name, PROTO_NAME_MAX);
+	return wfinish(&w);
+}
+
+int proto_intent_decode(const uint8_t *buf, size_t len, struct proto_intent *m)
+{
+	struct rd r = {buf, len, 0, 0};
+	memset(m, 0, sizeof *m);
+	m->purpose = r8(&r);
+	rstr(&r, m->name, PROTO_NAME_MAX);
+	if (!r.err && m->purpose > PROTO_PURPOSE_PAIR)
+		r.err = -EINVAL;
+	skip_tlvs(&r);
+	return rfinish(&r);
+}
+
+int proto_close_retry_secs(uint16_t reason)
+{
+	switch (reason) {
+	case PROTO_CLOSE_USER:
+	case PROTO_CLOSE_REPLACED:
+		return 0;
+	case PROTO_CLOSE_GOING_AWAY:
+		return PROTO_GOING_AWAY_RETRY_SECS;
+	default: /* normal, lock, error and anything unknown */
+		return PROTO_RETRY_AS_LOST;
+	}
 }
 
 int proto_close_encode(const struct proto_close *m, uint8_t *out, size_t cap)

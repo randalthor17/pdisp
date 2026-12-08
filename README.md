@@ -96,7 +96,7 @@ The Android app builds with Gradle from `android/` (CI builds and signs the rele
 
 ## Status
 
-Version 0.4. It works daily for the author. Known gaps: no light-theme, TalkBack or large-font pass in the app, one device at a time, and each created output costs a niri session some GPU memory until it exits ([niri #1457](https://github.com/YaLTeR/niri/issues/1457)).
+Version 0.5. It works daily for the author. Known gaps: no light-theme, TalkBack or large-font pass in the app, one device at a time, and each created output costs a niri session some GPU memory until it exits ([niri #1457](https://github.com/YaLTeR/niri/issues/1457)).
 
 ## License
 

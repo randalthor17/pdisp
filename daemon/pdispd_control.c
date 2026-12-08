@@ -3,7 +3,10 @@
 
 void ctl_publish(struct pdispd *x)
 {
-	x->cs.usb = x->C.usb;
+	x->cs.usb = x->C.usb && atomic_load(&x->usb_on);
+	x->cs.usb_enabled = x->cs.usb;
+	x->cs.usb_capable = x->C.usb;
+	x->cs.discovery = x->lfd >= 0 && !x->C.no_mdns && atomic_load(&x->discovery_on);
 	x->cs.net = x->lfd >= 0;
 	x->cs.port = x->C.port;
 	x->cs.monitor = x->D.vd != NULL;
@@ -24,7 +27,7 @@ void ctl_publish(struct pdispd *x)
 
 void ctl_set_usb_state(struct pdispd *x, const char *s)
 {
-	snprintf(x->cs.usb_state, sizeof x->cs.usb_state, "%s", x->C.usb ? s : "off");
+	snprintf(x->cs.usb_state, sizeof x->cs.usb_state, "%s", x->C.usb && atomic_load(&x->usb_on) ? s : "off");
 	ctl_publish(x);
 }
 
@@ -104,5 +107,15 @@ int op_remove_device(void *user, const char *prefix)
 	struct pdispd *x = user;
 	if (strlen(prefix) < 4 || !x->ks_path[0])
 		return -EINVAL;
-	return keystore_remove(x->ks_path, prefix);
+	int n = keystore_remove(x->ks_path, prefix);
+	if (n > 0 && x->have_dev_pub &&
+	    x->cs.session) { /* the device that is connected right now: tell it, and end its session */
+		char fp[IDENTITY_FINGERPRINT_LEN];
+		identity_fingerprint(x->dev_pub, fp);
+		if (!strncasecmp(fp, prefix, strlen(prefix))) {
+			atomic_store(&x->forget_notify, 1);
+			atomic_store(&x->disconnect_req, 1);
+		}
+	}
+	return n;
 }

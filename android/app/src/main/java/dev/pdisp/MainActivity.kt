@@ -46,6 +46,11 @@ class MainActivity : ComponentActivity() {
     private lateinit var session: SessionController
     private val touch = TouchForwarder()
     private lateinit var discovery: Discovery
+    private lateinit var announcer: Announcer
+
+    private val detachReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = session.accessoryDetached()
+    }
 
     private val permissionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -60,9 +65,14 @@ class MainActivity : ComponentActivity() {
         store = Store(this)
         session = SessionController(this, store)
         discovery = Discovery(this)
+        announcer = Announcer(this, filesDir.absolutePath) { socket -> runOnUiThread { session.accepted(socket) } } // a PC opened a connection (docs/protocol.md 2.3b)
         val filter = IntentFilter(SessionController.ACTION_USB_PERMISSION)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(permissionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(permissionReceiver, filter)
+        // an unplug or a plug-in changes what the USB card offers
+        val detachFilter = IntentFilter(UsbManager.ACTION_USB_ACCESSORY_DETACHED)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(detachReceiver, detachFilter, Context.RECEIVER_EXPORTED)
+        else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(detachReceiver, detachFilter)
         logDecoders()
         if (intent?.hasExtra("bench") == true) runBenchmark(intent!!) else handleIntent(intent)
         setContent { PdispTheme { App() } }
@@ -73,6 +83,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun App() {
         var pcs by remember { mutableStateOf(store.pcs()) }
+        LaunchedEffect(session.pairedVersion) { pcs = store.pcs() } // a pairing succeeded or went stale: read the paired flags again
         var settings by remember { mutableStateOf(store.settings) }
         var screen by remember { mutableStateOf(Screen.Home) }
         var menu by remember { mutableStateOf(false) }
@@ -80,8 +91,10 @@ class MainActivity : ComponentActivity() {
         val view = LocalView.current
 
         // look for PCs on the network only while the list is showing
-        val listing = phase == Phase.Idle && screen == Screen.Home
+        val listing = phase == Phase.Idle && screen == Screen.Home && settings.discovery // the discovery switch (Settings): off, and the app does not browse the network
         DisposableEffect(listing) { if (listing) discovery.start(); onDispose { discovery.stop() } }
+        // the same switch lets a PC find this device (and listen for it): only while the app shows its home screen
+        DisposableEffect(listing) { if (listing) announcer.start(); onDispose { announcer.stop() } }
 
         // the screen stays on while connected, and the system bars go away while the picture is showing
         LaunchedEffect(phase, settings.keepScreenOn) {
@@ -131,25 +144,28 @@ class MainActivity : ComponentActivity() {
                     Screen.Home -> HomeScreen(
                         session, pcs,
                         onConnect = { session.connect(it) },
-                        onAdd = { host, name -> val pc = store.upsert(host, name); pcs = store.pcs(); session.connect(pc) },
+                        onPair = { session.pair(it) },
+                        onAdd = { host, name -> val pc = store.upsert(host, name); pcs = store.pcs(); session.pair(pc) }, // a PC just added is not paired yet
                         onRename = { pc, n -> store.rename(pc.id, n); pcs = store.pcs() },
-                        onForget = { pc -> store.remove(pc.id); pcs = store.pcs() },
+                        onUnpair = { pc -> session.unpair(pc); pcs = store.pcs() },
+                        onForget = { pc -> session.unpair(pc); store.remove(pc.id); pcs = store.pcs() }, // forgetting the pairing too: its key goes
                         onSettings = { screen = Screen.Settings },
-                        found = discovery.found, onFound = { f -> val pc = store.upsert(f.address, f.name); pcs = store.pcs(); session.connect(pc) },
+                        found = discovery.found, onFound = { f -> val pc = store.upsert(f.address, f.name); pcs = store.pcs(); session.pair(pc) },
                     )
                     Screen.Settings -> SettingsScreen(
                         session, settings,
                         onChange = { settings = it; store.settings = it; session.settingsChanged() },
-                        onForgetPairing = { store.forgetPairing() },
+                        onForgetPairing = { session.forgetAllPairings(); pcs = store.pcs() },
                         onBack = { screen = Screen.Home },
                     )
                 }
                 Phase.Connecting -> ConnectingScreen(session, onCancel = { session.disconnect() })
                 Phase.Pairing -> PairingScreen(session, onCancel = { session.disconnect() })
+                Phase.Asking -> AskScreen(session)
                 Phase.Streaming -> {
                     if (settings.showStats) StatsOverlay(session.stats)
                     if (menu) StreamMenu(session, settings, onChange = { settings = it; store.settings = it }, onDismiss = { menu = false },
-                        onDisconnect = { menu = false; session.disconnect() })
+                        onDisconnect = { menu = false; session.disconnect() }, onForget = { menu = false; session.forgetCurrentPc() })
                 }
             }
         }
@@ -161,6 +177,11 @@ class MainActivity : ComponentActivity() {
         session.displayChanged()
     }
 
+    override fun onResume() {
+        super.onResume()
+        session.refreshUsb()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIntent(intent)
@@ -168,6 +189,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         unregisterReceiver(permissionReceiver)
+        unregisterReceiver(detachReceiver)
         super.onDestroy()
     }
 
@@ -206,9 +228,9 @@ class MainActivity : ComponentActivity() {
 
     /** Started by plugging in (the PC switched this device to accessory mode), or opened by hand while a cable is already in. */
     private fun handleIntent(intent: Intent?) {
-        val usb = getSystemService(Context.USB_SERVICE) as UsbManager
-        val acc = (if (intent?.action == UsbManager.ACTION_USB_ACCESSORY_ATTACHED) accessoryFrom(intent) else null) ?: usb.accessoryList?.firstOrNull()
-        if (acc != null) session.connectUsb(acc)
+        // Plugging in (the PC switched this device to accessory mode) starts the app, and that is all: it never connects by itself. Pair over USB and
+        // Connect over USB are buttons on the USB card, so every connection is a deliberate act.
+        session.refreshUsb()
     }
 
     /** One-time diagnostics: which HEVC decoders exist, whether they claim low latency, and their vendor parameters. */

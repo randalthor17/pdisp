@@ -619,6 +619,8 @@ static void usage(const char *argv0)
 		"  -q pct        drop this percentage of the INPUT datagrams we send (tests the "
 		"repeat-until-acknowledged stream)\n"
 		"  -i DIR        identity and known_pcs directory (default ~/.config/pdisp-view)\n"
+		"  -P            only pair (HELLO purpose pair), no session: the PC's user accepts, the key is stored, "
+		"the viewer exits\n"
 		"  -I            INSECURE: no handshake, no encryption (only for a daemon started with -I)\n"
 		"  -K us         skew this viewer's clock by this many microseconds (tests the clock sync)\n"
 		"  -v            log every decoded frame\n",
@@ -646,9 +648,10 @@ int main(int argc, char **argv)
 	double input_drop_pct = 0, touch_delay = 1;
 	int close_reason = 0;
 	bool insecure = false;
+	bool pair_only = false;
 	double change_after = 0;
 	unsigned change_w = 0, change_h = 0;
-	while ((opt = getopt(argc, argv, "W:H:r:D:S:o:cGg:wL:B:K:X:i:j:J:q:C:F:M:IQvh")) != -1) {
+	while ((opt = getopt(argc, argv, "W:H:r:D:S:o:cGg:wL:B:K:X:i:j:J:q:C:F:M:IPQvh")) != -1) {
 		switch (opt) {
 		case 'W':
 			nw = (unsigned)atoi(optarg);
@@ -724,6 +727,9 @@ int main(int argc, char **argv)
 		case 'I':
 			insecure = true;
 			break;
+		case 'P':
+			pair_only = true;
+			break;
 		case 'X':
 			if (sscanf(optarg, "%lf:%ux%u", &change_after, &change_w, &change_h) != 3) {
 				usage(argv[0]);
@@ -751,7 +757,30 @@ int main(int argc, char **argv)
 	V.drop_rng = 0x2545f4914f6cdd1dull;
 
 	/* ---- control channel: HELLO, SETUP */
-	int cfd = net_tcp_connect(host, port);
+	const bool listen_mode = !strcmp(
+		host,
+		"-"); /* `pdisp-view - PORT`: the PC opens the connection (docs/protocol.md 2.3b), this is the device */
+	int cfd;
+	if (listen_mode) {
+		int lfd = net_tcp_listen(port);
+		if (lfd < 0) {
+			fprintf(stderr, "cannot listen on %u: %s\n", port, strerror(-lfd));
+			return 1;
+		}
+		printf("LISTENING %u\n", port);
+		fflush(stdout);
+		struct pollfd lp = {.fd = lfd, .events = POLLIN};
+		if (poll(&lp, 1, 60000) <= 0) {
+			fprintf(stderr, "nobody connected\n");
+			return 1;
+		}
+		cfd = accept(lfd, NULL, NULL);
+		close(lfd);
+		if (cfd >= 0)
+			net_tune_tcp(cfd);
+	} else {
+		cfd = net_tcp_connect(host, port);
+	}
 	if (cfd < 0) {
 		fprintf(stderr, "cannot connect to %s:%u: %s\n", host, port, strerror(-cfd));
 		return 1;
@@ -786,7 +815,8 @@ int main(int argc, char **argv)
 		char fp[IDENTITY_FINGERPRINT_LEN];
 		identity_fingerprint(id.pub, fp);
 		LOG("%s identity in %s, key %s", created ? "created a new" : "using the", dir, fp);
-		e = hs_initiate(&ctl, &id, "pdisp-view", 10000, &pc, &udp);
+		e = listen_mode ? hs_respond(&ctl, &id, "pdisp-view", 10000, &pc, &udp)
+				: hs_initiate(&ctl, &id, "pdisp-view", 10000, &pc, &udp);
 		if (e) {
 			fprintf(stderr, "the secure handshake failed: %s\n", strerror(-e));
 			return 4;
@@ -798,6 +828,49 @@ int main(int argc, char **argv)
 		LOG("PC '%s' key %s%s, code %06u", pc.name, pcfp, new_pc ? " (not paired before)" : "", pc.sas);
 		printf("PAIRING code=%06u pc_key=%s new_pc=%d\n", pc.sas, pcfp, new_pc);
 		fflush(stdout);
+	}
+
+	if (listen_mode) { /* the PC says what it wants; this stand-in's user accepts (it is the test of the PC's side)
+			    */
+		if (insecure) {
+			fprintf(stderr, "listening needs the secure protocol\n");
+			return 2;
+		}
+		uint16_t it;
+		const uint8_t *ip;
+		size_t in;
+		struct proto_intent want;
+		if (net_ctl_recv(&ctl, &it, &ip, &in, 20000) != 1 || it != PROTO_CTL_INTENT ||
+		    proto_intent_decode(ip, in, &want) != 0) {
+			fprintf(stderr, "no INTENT from the PC\n");
+			return 1;
+		}
+		LOG("the PC '%s' wants to %s", want.name, want.purpose == PROTO_PURPOSE_PAIR ? "pair" : "connect");
+		printf("INTENT %s code=%06u\n", want.purpose == PROTO_PURPOSE_PAIR ? "pair" : "connect", pc.sas);
+		fflush(stdout);
+		if (want.purpose == PROTO_PURPOSE_PAIR) {
+			net_ctl_send(&ctl, PROTO_CTL_ACCEPT, NULL, 0);
+			int pr = net_ctl_recv(&ctl, &it, &ip, &in, 120000);
+			if (pr == 1 && it == PROTO_CTL_PAIRED) {
+				if (keystore_add(pcs_path, pc.pub, pc.name) == 0)
+					LOG("remembered this PC");
+				LOG("paired");
+				printf("PAIRED\n");
+				return 0;
+			}
+			fprintf(stderr, "the PC did not pair\n");
+			return 5;
+		}
+		if (new_pc) { /* a connection needs a pairing first */
+			struct proto_reject rj = {.reason = 7};
+			snprintf(rj.text, sizeof rj.text, "this device is not paired with that PC: pair first");
+			uint8_t rb[256];
+			int rn = proto_reject_encode(&rj, rb, sizeof rb);
+			if (rn > 0)
+				net_ctl_send(&ctl, PROTO_CTL_REJECT, rb, (size_t)rn);
+			fprintf(stderr, "not paired with this PC\n");
+			return 5;
+		}
 	}
 
 	struct proto_hello hello;
@@ -818,6 +891,7 @@ int main(int argc, char **argv)
 	if (strstr(offer, "h264"))
 		hello.codecs[hello.n_codecs++] = (struct proto_codec_offer){PROTO_CODEC_H264, limit_h264};
 	hello.max_touch_points = 10;
+	hello.purpose = pair_only ? PROTO_PURPOSE_PAIR : PROTO_PURPOSE_CONNECT;
 	hello.max_udp_payload = 1472;
 	snprintf(hello.app_version, sizeof hello.app_version, "test");
 	uint8_t b[2048];
@@ -838,6 +912,19 @@ int main(int argc, char **argv)
 		fflush(stdout);
 		r = net_ctl_recv(&ctl, &type, &payload, &plen, 120000);
 	}
+	if (r == 1 && type == PROTO_CTL_CONNECT_PENDING) { /* the PC asks its user to accept this connection */
+		LOG("waiting for the PC's user to accept the connection");
+		printf("CONNECT_PENDING\n");
+		fflush(stdout);
+		r = net_ctl_recv(&ctl, &type, &payload, &plen, 60000);
+	}
+	if (r == 1 && type == PROTO_CTL_PAIRED) { /* the pairing step is done: both keys are stored */
+		if (new_pc && keystore_add(pcs_path, pc.pub, pc.name) == 0)
+			LOG("remembered this PC");
+		LOG("paired");
+		printf("PAIRED\n");
+		return 0;
+	}
 	if (r != 1) {
 		fprintf(stderr, "no answer to HELLO (%d)\n", r);
 		return 1;
@@ -846,7 +933,10 @@ int main(int argc, char **argv)
 		struct proto_reject rj;
 		if (proto_reject_decode(payload, plen, &rj) == 0)
 			fprintf(stderr, "rejected (%u): %s\n", rj.reason, rj.text);
-		return rj.reason == 2 || rj.reason == 5 || rj.reason == 6 ? 5 : 3;
+		return rj.reason == 2 || rj.reason == 5 || rj.reason == 6 || rj.reason == 7 || rj.reason == 8 ||
+				       rj.reason == 9
+			       ? 5
+			       : 3;
 	}
 	struct proto_setup su;
 	if (type != PROTO_CTL_SETUP || proto_setup_decode(payload, plen, &su) != 0) {
@@ -999,8 +1089,35 @@ int main(int argc, char **argv)
 					done = true;
 					break;
 				}
+				if (type == PROTO_CTL_FORGET) { /* the PC removed this device: forget the PC too */
+					char fp[IDENTITY_FINGERPRINT_LEN];
+					identity_fingerprint(pc.pub, fp);
+					if (pcs_path[0])
+						keystore_remove(pcs_path, fp);
+					LOG("the PC forgot this device: forgot the PC");
+					done = true;
+					break;
+				}
 				if (type == PROTO_CTL_CLOSE) {
-					LOG("the daemon closed the session");
+					struct proto_close cl;
+					if (proto_close_decode(payload, plen, &cl) ==
+					    0) { /* what the app does with it */
+						int secs = proto_close_retry_secs(cl.reason);
+						if (secs == 0)
+							LOG("the daemon closed the session: reason %u, an app would "
+							    "not retry",
+							    cl.reason);
+						else if (secs > 0)
+							LOG("the daemon closed the session: reason %u, an app would "
+							    "retry for up to %d s",
+							    cl.reason, secs);
+						else
+							LOG("the daemon closed the session: reason %u, an app would "
+							    "retry as for a lost link",
+							    cl.reason);
+					} else {
+						LOG("the daemon closed the session");
+					}
 					done = true;
 					break;
 				}

@@ -1,4 +1,4 @@
-# pdisp protocol, version 2 (draft 1)
+# pdisp protocol, version 3 (draft 1)
 
 Status: reviewed; the open questions at the end are settled (section 8). Implementation in progress: the wire codecs are in
 `proto/` (M4). Still subject to change while the congestion control and the secure handshake (M6) are designed.
@@ -48,6 +48,11 @@ Unknown message types are skipped by length. Receivers must never read past `len
 | 0x0004 | READY | phone to PC |
 | 0x0005 | HANDSHAKE | both (one Noise message) |
 | 0x0006 | PAIRING_REQUIRED | PC to phone |
+| 0x0007 | PAIRED | PC to phone |
+| 0x0008 | CONNECT_PENDING | PC to phone |
+| 0x0009 | INTENT | PC to device (when the PC opened the connection) |
+| 0x000a | ACCEPT | device to PC (a pairing the device's user accepted) |
+| 0x000b | FORGET | either side |
 | 0x0010 | RECONFIGURE | PC to phone |
 | 0x0011 | RECONFIGURE_ACK | phone to PC |
 | 0x0012 | DISPLAY_CHANGED | phone to PC |
@@ -62,7 +67,7 @@ extension TLVs (`u16 type, u16 length, value`); unknown TLVs are skipped, which 
 
 **HELLO** (phone to PC, the first message after the secure handshake):
 
-    u16 proto_min, u16 proto_max         supported protocol versions, this document is version 2
+    u16 proto_min, u16 proto_max         supported protocol versions, this document is version 3
     string device_name
     u32 device_caps                      bit0 touch, bit1 stylus, bit2 hdr10, bit3 wide gamut, bit4 hlg
     u16 native_width, native_height      pixels, in the orientation the app will display
@@ -74,6 +79,7 @@ extension TLVs (`u16 type, u16 length, value`); unknown TLVs are skipped, which 
     u8  max_touch_points
     u16 max_udp_payload                  largest UDP payload the phone will accept, at least 1200
     string app_version
+    u8  purpose                          0 connect (start a session; the key must be paired), 1 pair (only pair: no monitor is made); anything else is refused
 
 **SETUP** (PC to phone, answer to HELLO):
 
@@ -93,7 +99,11 @@ extension TLVs (`u16 type, u16 length, value`); unknown TLVs are skipped, which 
     bytes parameter_sets                 HEVC: VPS, SPS and PPS; H.264: SPS and PPS. Annex B (codec-specific data for MediaCodec; for H.264 the SPS goes in csd-0 and the PPS in csd-1)
     ... TLVs
 
-**REJECT**: `u16 reason` (1 no common version, 2 not authorised, 3 busy, 4 unsupported display, 5 pairing denied, 6 pairing timed out), `string text`.
+**REJECT**: `u16 reason` (1 no common version, 2 not authorised, 3 busy, 4 unsupported display, 5 pairing denied, 6 pairing timed out, 7 not paired: pair first, 8 the PC's user refused the connection, 9 the PC's user did not answer in time), `string text`.
+**PAIRED**: empty. Answer to a HELLO with purpose 1: the PC's user accepted and the PC stored the phone's key; the phone stores the PC's key too and the connection ends.
+**INTENT**: `u8 purpose` (0 connect, 1 pair), `string name` (the PC's name, for the device's screen). Sent by the PC when **it** opened the connection (to a device it found on the network): see 2.3b. **ACCEPT**: empty, device to PC: the device's user accepted the pairing.
+**FORGET**: empty. Either side, while a session is up: "I have forgotten your pairing". The receiver removes the sender's key from its list of paired devices and the session ends (the sender follows it with CLOSE reason 4). A side that forgets while the link is down cannot say so: the other side finds out at the next connection, when its CONNECT is answered REJECT 7 (not paired), and then shows the device or PC as not paired.
+**CONNECT_PENDING**: empty. Answer to a HELLO with purpose 0 from a paired key: the PC is asking its user to accept this connection (so the phone can show "waiting for the PC"); SETUP or REJECT follows.
 **READY**: empty. The phone has opened its UDP socket and configured its decoder; the PC then starts video with an IDR.
 
 **RECONFIGURE** (PC to phone): the fields of SETUP from `epoch` on, with the `epoch` incremented, new parameter sets and
@@ -112,11 +122,58 @@ Cursor positions use shape ids (section 3.7).
 
 **PING/PONG**: `u64 token` echoed back. Either side may send them (the phone every second, the PC every 2 s); a side that has seen
 PONGs and then sees none for 6 to 8 s treats the control channel as dead. The UDP path has its own liveness (KEEPALIVE and feedback).
-**CLOSE**: `u16 reason` (0 normal, 1 screen lock, 2 replaced by another phone, 3 error), `string text`. The reason decides what the PC does with
-the virtual monitor (docs/lifecycle.md): 0 and 1 remove it at once; a connection that just disappears, or reason 3, keeps it for a grace
-period (30 s by default) so the same phone can come back to it.
+**CLOSE**: `u16 reason`, `string text`. Either side sends it when it ends the session. The reason tells the other side whether to try again, and
+what the PC does with the virtual monitor (docs/lifecycle.md):
 
-### 2.3 Session establishment
+| reason | meaning | PC's monitor | the other side retries? |
+|---|---|---|---|
+| 0 normal | the phone left the foreground (Back, a system screen); it comes back by itself | removed at once | it is the phone that comes back |
+| 1 screen lock | the phone's screen locked | removed at once | the phone reconnects when the screen is back |
+| 2 replaced | another device took the session | removed at once | no |
+| 3 error | the sender hit an error | kept for the grace period | as for a lost link |
+| 4 user | the user ended it on purpose with Disconnect, on either side | removed at once | **no, nobody retries** |
+| 5 going away | the PC is shutting down and may be back (a service restart; the daemon cannot tell a stop from a restart) | removed at once | retries for up to 60 s, then gives up |
+
+A connection that just disappears keeps the monitor for the grace period (30 s by default) so the same phone can come back to it. A receiver applies
+`proto_close_retry_secs(reason)`: 0 for 4 and 2, 60 for 5, and "as for a lost link" for everything else, including a reason it does not know, so a
+newer PC never makes an older app give up or insist (reasons 4 and 5 are new in 0.5; an older daemon sends 0).
+
+### 2.3 Pairing and connecting
+
+Two separate steps, each asked of the PC's user every time (the phone's own button press is its consent; when the PC starts a connection, which comes with
+discovery from the PC side, the phone's user is asked in the same way).
+
+    PAIR (purpose 1)                                   CONNECT (purpose 0)
+    HANDSHAKE x3, HELLO {purpose = 1}                  HANDSHAKE x3, HELLO {purpose = 0}
+    key already paired: PAIRED                         key not paired: REJECT 7, the connection ends
+    else PAIRING_REQUIRED, both screens show the       key paired: CONNECT_PENDING, the PC asks its user
+    same six-digit code; the PC's user accepts:           accepted: the session starts (2.4 below)
+    PAIRED (both sides store the key) or REJECT 5/6       refused: REJECT 8, no answer in time: REJECT 9
+    the connection ends: no monitor was made
+
+The phone also refuses to connect to a PC whose key it has not paired (it is told which key the handshake proved). `pdispd -P accept` is for
+development: it pairs and accepts without asking, and logs a warning. `-P deny` refuses unknown devices.
+
+### 2.3b When the PC starts the connection
+
+A device that has discovery on announces itself over mDNS (`_pdisp-device._tcp`, with its key fingerprint) and listens on the announced TCP port while its app is open. The PC
+finds it, and its user can start a pairing or a connection from the PC. Who opens the TCP connection decides the roles of the **handshake** (the PC is the initiator
+here, the device the responder); the roles of the **video** do not change: the PC encodes and sends, the device decodes. Both users are asked every time: the one who
+started it by starting it, the other by a dialog.
+
+    PC starts a PAIR                                       PC starts a CONNECT
+    TCP connect to the device, HANDSHAKE x3 (PC initiates)  same
+    INTENT {pair, PC name}                                  INTENT {connect, PC name}
+    device's screen: the code, Pair / Refuse                the device has this PC's key paired, else REJECT 7 (and the PC
+    device's user accepts: ACCEPT (refuses: REJECT 5)       is told to pair first)
+    PC's user confirms the same code (a dialog)             device's screen: Connect / Refuse; no answer in time: REJECT 9
+    PAIRED (the PC stored the key); the device stores       device's user accepts: HELLO, and from here as in 2.3a: the PC
+    the PC's key; the connection ends                       answers SETUP (no question to the PC's user: it started this)
+
+The PC refuses to start a CONNECT to a key it has not paired (it does not ask the device). A device that already streams answers REJECT 3 (busy).
+The device's answer comes from its user, so a locked device or one whose app is not open is not reachable: it is not listening, and it is not announcing.
+
+### 2.3a Session establishment
 
     phone                                   PC
       TCP connect  ------------------------>
