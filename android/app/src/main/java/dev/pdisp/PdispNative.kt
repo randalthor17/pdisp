@@ -48,6 +48,15 @@ object PdispNative {
     /** This device's key fingerprint (created on first use), for the announcement. */
     external fun nativeFingerprint(dir: String): String
 
+    /** The user forgot the PC this session is with: its key goes now, and the PC is told when the session ends. */
+    external fun nativeForget(handle: Long)
+
+    /** Removes a PC's key by its fingerprint (forgotten while no session ran). Returns how many were removed. */
+    external fun nativeForgetKey(dir: String, fp: String): Int
+
+    /** The fingerprint of the PC this session is with, once the handshake is done; empty before. */
+    external fun nativePeerFingerprint(handle: Long): String
+
     external fun nativeStop(handle: Long, reason: Int)
 
     /** Why a finished session ended: 0 we stopped it, 1 the link failed (try again), 2 refused or impossible (do not retry). */

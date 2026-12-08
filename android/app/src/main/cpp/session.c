@@ -68,6 +68,8 @@ struct session {
 	atomic_int end_kind;	 /* why the session ended: 0 we stopped it, 1 the link failed (try again), 2 refused or
 				    impossible (do not retry), 3 paired, 4 not paired (pair first) */
 	int purpose;		 /* PROTO_PURPOSE_CONNECT or PROTO_PURPOSE_PAIR */
+	char peer_fp[IDENTITY_FINGERPRINT_LEN]; /* the PC's key fingerprint, once the handshake is done */
+	atomic_int forget_on_exit; /* the user forgot this PC while connected: tell it (FORGET) when leaving */
 	int accepted_fd; /* >= 0: a PC opened this connection (docs/protocol.md 2.3b) and this is it; the handshake is
 			    answered, not started */
 	atomic_int decision;	   /* this device's user's answer to a PC that asks: 0 none yet, 1 accept, 2 refuse */
@@ -1060,6 +1062,7 @@ static void *run(void *arg)
 		new_pc = keystore_find(pcs_path, pc.pub, NULL, 0) <= 0;
 		char fp[IDENTITY_FINGERPRINT_LEN];
 		identity_fingerprint(pc.pub, fp);
+		snprintf(s->peer_fp, sizeof s->peer_fp, "%s", fp);
 		LOGI("PC '%s' key %s%s, code %06u", pc.name, fp, new_pc ? " (not paired before)" : "", pc.sas);
 	}
 
@@ -1311,6 +1314,13 @@ static void *run(void *arg)
 					goto out;
 				}
 				if (type ==
+				    PROTO_CTL_FORGET) { /* the PC removed this device: forget the PC too, and end */
+					keystore_remove(pcs_path, s->peer_fp);
+					set_status(s, "the PC forgot this device");
+					atomic_store(&s->end_kind, 4);
+					goto out;
+				}
+				if (type ==
 				    PROTO_CTL_CLOSE) { /* the PC says why: the reason decides whether to try again */
 					struct proto_close cl;
 					int secs = proto_close_decode(payload, plen, &cl) == 0
@@ -1490,6 +1500,9 @@ static void *run(void *arg)
 		}
 	}
 	/* tell the PC we are leaving */
+	if (atomic_load(&s->forget_on_exit))
+		net_ctl_send(&ctl, PROTO_CTL_FORGET, NULL,
+			     0); /* the user forgot this PC: it should forget this device too */
 	{
 		struct proto_close cl;
 		memset(&cl, 0, sizeof cl);
@@ -1614,6 +1627,45 @@ JNIEXPORT jlong JNICALL Java_dev_pdisp_PdispNative_nativeStart(JNIEnv *env, jcla
 	(void)cls;
 	return start_common(env, host, port, -1, surface, width, height, dpi, rates, name, identity_dir, caps, codecs,
 			    purpose, -1);
+}
+
+/* The user forgot the PC this session is connected to: its key goes now, and the PC is told (FORGET) when the session
+ * ends. */
+JNIEXPORT void JNICALL Java_dev_pdisp_PdispNative_nativeForget(JNIEnv *env, jclass cls, jlong handle)
+{
+	(void)env;
+	(void)cls;
+	struct session *s = (struct session *)(intptr_t)handle;
+	if (!s)
+		return;
+	char path[640];
+	snprintf(path, sizeof path, "%s/known_pcs", s->identity_dir);
+	if (s->peer_fp[0])
+		keystore_remove(path, s->peer_fp);
+	atomic_store(&s->forget_on_exit, 1);
+}
+
+/* Removes a PC's key by its fingerprint (the user forgot it while no session was running). Returns how many were
+ * removed. */
+JNIEXPORT jint JNICALL Java_dev_pdisp_PdispNative_nativeForgetKey(JNIEnv *env, jclass cls, jstring dir, jstring fp)
+{
+	(void)cls;
+	const char *d = (*env)->GetStringUTFChars(env, dir, NULL);
+	const char *f = (*env)->GetStringUTFChars(env, fp, NULL);
+	char path[640];
+	snprintf(path, sizeof path, "%s/known_pcs", d);
+	int n = f[0] ? keystore_remove(path, f) : 0;
+	(*env)->ReleaseStringUTFChars(env, dir, d);
+	(*env)->ReleaseStringUTFChars(env, fp, f);
+	return n;
+}
+
+/* The fingerprint of the PC this session is with, once the handshake is done; empty before. */
+JNIEXPORT jstring JNICALL Java_dev_pdisp_PdispNative_nativePeerFingerprint(JNIEnv *env, jclass cls, jlong handle)
+{
+	(void)cls;
+	struct session *s = (struct session *)(intptr_t)handle;
+	return (*env)->NewStringUTF(env, s ? s->peer_fp : "");
 }
 
 /* A PC opened the connection to this device (it found it on the network): `fd` is the accepted TCP socket, ownership

@@ -84,7 +84,7 @@ private fun ago(ms: Long): String {
 @Composable
 fun HomeScreen(
     c: SessionController, pcs: List<Pc>, onConnect: (Pc) -> Unit, onPair: (Pc) -> Unit, onAdd: (String, String) -> Unit,
-    onRename: (Pc, String) -> Unit, onForget: (Pc) -> Unit, onSettings: () -> Unit,
+    onRename: (Pc, String) -> Unit, onUnpair: (Pc) -> Unit, onForget: (Pc) -> Unit, onSettings: () -> Unit,
     found: List<FoundPc> = emptyList(), onFound: (FoundPc) -> Unit = {},
 ) {
     var adding by remember { mutableStateOf(false) }
@@ -158,7 +158,7 @@ fun HomeScreen(
             }
             Spacer(Modifier.height(8.dp))
         }
-        for (pc in pcs) PcCard(pc, onConnect = { onConnect(pc) }, onPair = { onPair(pc) }, onRename = { renaming = pc }, onForget = { onForget(pc) })
+        for (pc in pcs) PcCard(pc, onConnect = { onConnect(pc) }, onPair = { onPair(pc) }, onRename = { renaming = pc }, onUnpair = { onUnpair(pc) }, onForget = { onForget(pc) })
         Spacer(Modifier.height(8.dp))
         Button(onClick = { adding = true }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
             Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(20.dp))
@@ -172,7 +172,7 @@ fun HomeScreen(
 }
 
 @Composable
-private fun PcCard(pc: Pc, onConnect: () -> Unit, onPair: () -> Unit, onRename: () -> Unit, onForget: () -> Unit) {
+private fun PcCard(pc: Pc, onConnect: () -> Unit, onPair: () -> Unit, onRename: () -> Unit, onUnpair: () -> Unit, onForget: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Card(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).clickable(onClick = if (pc.paired) onConnect else onPair)) {
         Row(Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -188,6 +188,7 @@ private fun PcCard(pc: Pc, onConnect: () -> Unit, onPair: () -> Unit, onRename: 
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; onRename() })
+                    if (pc.paired) DropdownMenuItem(text = { Text("Forget the pairing") }, onClick = { menu = false; onUnpair() })
                     DropdownMenuItem(text = { Text("Remove from the list") }, onClick = { menu = false; onForget() })
                 }
             }

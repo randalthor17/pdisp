@@ -218,6 +218,29 @@ class SessionController(private val activity: Activity, private val store: Store
         usbPresent = usbAllowed && !usb.accessoryList.isNullOrEmpty()
     }
 
+    /** The user forgets the pairing with a PC (it stays in the list as Not paired). When a session with it is running the PC is told, and forgets this device too. */
+    fun unpair(pc: Pc) {
+        if (handle != 0L && (target as? Target.Host)?.pc?.id == pc.id) {
+            PdispNative.nativeForget(handle) // the key goes now; the PC is told when the session ends
+            disconnect()
+        } else if (pc.fp.isNotEmpty()) {
+            PdispNative.nativeForgetKey(activity.filesDir.absolutePath, pc.fp)
+        }
+        store.markPaired(pc.id, false)
+        store.setFingerprint(pc.id, "")
+        pairedVersion++
+    }
+
+    /** The user forgets every pairing: if a session is running its PC is told first. */
+    fun forgetAllPairings() {
+        if (handle != 0L) {
+            PdispNative.nativeForget(handle)
+            disconnect()
+        }
+        store.forgetPairing()
+        pairedVersion++
+    }
+
     /** The user taps Connect over USB: a session with the paired PC at the other end of the cable. The PC's user is asked to accept. */
     fun connectUsbNow() {
         val acc = if (store.settings.usb) usb.accessoryList?.firstOrNull() else null
@@ -304,7 +327,11 @@ class SessionController(private val activity: Activity, private val store: Store
                 }
                 STAGE_STREAMING -> {
                     if (phase != Phase.Streaming) {
-                        (target as? Target.Host)?.let { store.used(it.pc.id); store.markPaired(it.pc.id, true); pairedVersion++ }
+                        (target as? Target.Host)?.let {
+                            store.used(it.pc.id); store.markPaired(it.pc.id, true)
+                            store.setFingerprint(it.pc.id, PdispNative.nativePeerFingerprint(handle)) // so forgetting the PC can remove its key
+                            pairedVersion++
+                        }
                         attempts = 0
                         retryUntilMs = 0
                     }
@@ -322,13 +349,14 @@ class SessionController(private val activity: Activity, private val store: Store
     private fun sessionEnded(message: String) {
         val kind = PdispNative.nativeEndKind(handle)
         val retrySecs = PdispNative.nativeRetrySecs(handle) // after a CLOSE from the PC: how long to keep trying
+        val peerFp = PdispNative.nativePeerFingerprint(handle)
         stopSession(3)
         val now = System.currentTimeMillis()
         if (retrySecs > 0 && retryUntilMs == 0L) retryUntilMs = now + retrySecs * 1000L // the PC said it may be back: for a while
         val gaveUp = retryUntilMs != 0L && now > retryUntilMs
         if (kind == 3) { // the pairing step succeeded: no session was meant
             val pc = (target as? Target.Host)?.pc
-            pc?.let { store.markPaired(it.id, true) }
+            pc?.let { store.markPaired(it.id, true); store.setFingerprint(it.id, peerFp) }
             pairedVersion++
             notice = if (pc != null) "Paired with ${pc.name}. Tap Connect to start." else if (target is Target.Inbound) "Paired with $inboundName. It can connect to this device now, and you can connect to it from here." else "Paired. Tap Connect over USB to start."
             wantConnected = false
@@ -342,7 +370,7 @@ class SessionController(private val activity: Activity, private val store: Store
             pairedVersion++
             wantConnected = false
             retryUntilMs = 0
-            problem = Problem("This PC is not paired", if (target is Target.Usb) "Tap Pair on the USB card. The PC's user then accepts, and the code on both screens must be the same." else "Tap Pair on the PC. The PC's user then accepts, and the code on both screens must be the same.")
+            problem = if (message.contains("forgot")) Problem("The PC forgot this device", "It removed the pairing. Pair again to connect.") else Problem("This PC is not paired", if (target is Target.Usb) "Tap Pair on the USB card. The PC's user then accepts, and the code on both screens must be the same." else "Tap Pair on the PC. The PC's user then accepts, and the code on both screens must be the same.")
             phase = Phase.Idle
             target = null
             return

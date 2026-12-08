@@ -147,14 +147,15 @@ class MainActivity : ComponentActivity() {
                         onPair = { session.pair(it) },
                         onAdd = { host, name -> val pc = store.upsert(host, name); pcs = store.pcs(); session.pair(pc) }, // a PC just added is not paired yet
                         onRename = { pc, n -> store.rename(pc.id, n); pcs = store.pcs() },
-                        onForget = { pc -> store.remove(pc.id); pcs = store.pcs() },
+                        onUnpair = { pc -> session.unpair(pc); pcs = store.pcs() },
+                        onForget = { pc -> session.unpair(pc); store.remove(pc.id); pcs = store.pcs() }, // forgetting the pairing too: its key goes
                         onSettings = { screen = Screen.Settings },
                         found = discovery.found, onFound = { f -> val pc = store.upsert(f.address, f.name); pcs = store.pcs(); session.pair(pc) },
                     )
                     Screen.Settings -> SettingsScreen(
                         session, settings,
                         onChange = { settings = it; store.settings = it; session.settingsChanged() },
-                        onForgetPairing = { store.forgetPairing() },
+                        onForgetPairing = { session.forgetAllPairings(); pcs = store.pcs() },
                         onBack = { screen = Screen.Home },
                     )
                 }

@@ -16,6 +16,8 @@ pairing code, live numbers).
 ## Behaviour kept from before
 **Pairing and connecting are two steps** (`docs/protocol.md` 2.3, `docs/security.md`). Pair is the one-time trust step: the PC's user accepts, comparing the code, and both sides store the other's key; no session starts. Connect starts a session with a paired PC, and the PC's user is asked to accept *every time* (the app waits, up to 30 s: "Waiting for the PC's user to accept this connection"). The app does not connect to a PC it has not paired. A PC that forgot this device answers "not paired", and the app then shows the PC as Not paired again.
 
+**Forgetting.** A saved PC's menu has Forget the pairing (the PC stays in the list as Not paired) and Remove from the list (which also forgets the pairing); Settings has Forget this device's pairing for all. If a session with that PC is running, it is ended and the PC is told to forget this device too (FORGET); a PC that forgot this device tells the app, which then shows it as Not paired.
+
 Connecting survives a lost link (reconnect with backoff up to 5 s); leaving the app or locking the screen tells the PC why; an address chosen on purpose replaces
 a USB session that nobody answers; stopping a session never blocks the UI thread (`docs/usb.md`); USB attach starts the app and shows the USB card, and nothing connects until you tap **Connect over USB** (or **Pair over USB** the first time);
 rotation is reported to the PC.

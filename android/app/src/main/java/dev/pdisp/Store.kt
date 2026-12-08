@@ -7,7 +7,7 @@ import java.io.File
 import java.util.UUID
 
 /** A PC the user connects to over the network. [paired]: this device and the PC have exchanged keys (the Pair step); only then does Connect work. */
-data class Pc(val id: String, val name: String, val host: String, val lastUsed: Long, val paired: Boolean = false)
+data class Pc(val id: String, val name: String, val host: String, val lastUsed: Long, val paired: Boolean = false, val fp: String = "")
 
 data class Settings(
     val keepScreenOn: Boolean = true,
@@ -42,14 +42,14 @@ class Store(private val ctx: Context) {
         val arr = try { JSONArray(prefs.getString("pcs", "[]")) } catch (e: Exception) { JSONArray() }
         val list = (0 until arr.length()).mapNotNull {
             val o = arr.optJSONObject(it) ?: return@mapNotNull null
-            Pc(o.optString("id"), o.optString("name"), o.optString("host"), o.optLong("lastUsed"), o.optBoolean("paired", false))
+            Pc(o.optString("id"), o.optString("name"), o.optString("host"), o.optLong("lastUsed"), o.optBoolean("paired", false), o.optString("fp"))
         }.filter { it.id.isNotEmpty() && it.host.isNotEmpty() }
         return list.sortedByDescending { it.lastUsed }
     }
 
     private fun save(list: List<Pc>) {
         val arr = JSONArray()
-        for (p in list) arr.put(JSONObject().put("id", p.id).put("name", p.name).put("host", p.host).put("lastUsed", p.lastUsed).put("paired", p.paired))
+        for (p in list) arr.put(JSONObject().put("id", p.id).put("name", p.name).put("host", p.host).put("lastUsed", p.lastUsed).put("paired", p.paired).put("fp", p.fp))
         prefs.edit().putString("pcs", arr.toString()).apply()
     }
 
@@ -64,6 +64,8 @@ class Store(private val ctx: Context) {
         return pc
     }
 
+    /** The key fingerprint of the PC at this entry, so forgetting the PC can remove its key. */
+    fun setFingerprint(id: String, fp: String) = save(pcs().map { if (it.id == id && fp.isNotEmpty() && it.fp != fp) it.copy(fp = fp) else it })
     fun markPaired(id: String, paired: Boolean) = save(pcs().map { if (it.id == id) it.copy(paired = paired) else it })
     fun used(id: String) = save(pcs().map { if (it.id == id) it.copy(lastUsed = System.currentTimeMillis()) else it })
     fun rename(id: String, name: String) = save(pcs().map { if (it.id == id && name.isNotBlank()) it.copy(name = name.trim()) else it })
@@ -84,5 +86,6 @@ class Store(private val ctx: Context) {
     /** Forgets this device's key and every PC it trusted: the next connection pairs again (the PC may also have to forget this device: pdisp keys). */
     fun forgetPairing() {
         for (name in listOf("identity", "known_pcs")) File(ctx.filesDir, name).delete()
+        save(pcs().map { it.copy(paired = false, fp = "") })
     }
 }

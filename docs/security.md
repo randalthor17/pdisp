@@ -51,6 +51,7 @@ connecting starts a session with a device that is already paired. Being paired i
   asks its user, **every time** (the GUI dialog, the `-A` command with `PDISP_ASK_KIND=connect`, or the terminal), and waits 30 s: yes and "this
   time only" let it in, a no is REJECT 8, no answer is REJECT 9. Nothing is remembered between connections. `pdispd -Q accept` turns the prompt off (for
   a PC nobody sits at, and for tests), `-Q deny` refuses every connection; `-P accept` implies `-Q accept` unless `-Q` is given.
+- **Forgetting.** The PC forgets a device with `pdisp remove` or the GUI's Devices page; the phone forgets a PC from the PC's card menu (Forget the pairing, or Remove from the list) or with Forget this device's pairing in Settings. Forgetting while a session is up sends FORGET (docs/protocol.md): the other side removes the key too and the session ends, so neither keeps a stale pairing. While the link is down nothing is sent: the next connection from the forgotten side is answered REJECT 7 (not paired), and the app then shows that PC as Not paired.
 - With neither the GUI nor a terminal to ask (the systemd service with the GUI not running), the PC cannot ask and refuses after the timeout.
 - The phone does not trust a PC on first use any more: it connects only to a PC whose key it has paired. (A phone that meets an unknown PC key at a
   connection stops and offers to pair, comparing the code.)

@@ -7,6 +7,8 @@ Page {
     title: "Devices"
     property string removing: ""
     property string removingName: ""
+    // the paired device that is streaming right now (the state names the device the way it named itself)
+    function isConnected(d) { return !!Backend.state.session && Backend.state.session.device === d.name }
 
     headerRight: MIconButton { iconName: "refresh"; fallback: "↻"; tip: "Refresh"; enabled: Backend.connected; onClicked: Backend.refreshDevices() }
 
@@ -89,9 +91,11 @@ Page {
                     Layout.fillWidth: true
                     spacing: 0
                     MText { Layout.fillWidth: true; text: modelData.name; kind: "title"; scale: "m"; elide: Text.ElideRight; wrapMode: Text.NoWrap }
+                    MText { visible: page.isConnected(modelData); text: "Connected"; kind: "label"; scale: "m"; color: Theme.primary }
                     MText { Layout.fillWidth: true; text: modelData.fingerprint; font.family: "monospace"; kind: "label"; scale: "m"; color: Theme.fgSurfaceVariant; elide: Text.ElideRight; wrapMode: Text.NoWrap }
                 }
-                MIconButton { iconName: "delete"; fallback: "✕"; kind: "error"; tip: "Remove"
+                MButton { visible: page.isConnected(modelData); text: "Disconnect"; kind: "tonal"; onClicked: Backend.disconnectDevice() }
+                MIconButton { iconName: "delete"; fallback: "✕"; kind: "error"; tip: "Forget"
                     onClicked: { page.removing = modelData.fingerprint; page.removingName = modelData.name; confirm.open() } }
             }
         }
@@ -99,13 +103,13 @@ Page {
 
     MDialog {
         id: confirm
-        headline: "Remove this device?"
+        headline: "Forget this device?"
         iconName: "delete"
         MText { Layout.fillWidth: true; color: Theme.fgSurfaceVariant; horizontalAlignment: Text.AlignHCenter
-            text: "“" + page.removingName + "” will have to be paired again before it can connect." }
+            text: "“" + page.removingName + "” will have to be paired again before it can connect. If it is connected now, it is disconnected and told to forget this PC too." }
         buttons: [
             MButton { text: "Cancel"; kind: "text"; onClicked: confirm.close() },
-            MButton { text: "Remove"; kind: "error"; onClicked: { Backend.removeDevice(page.removing); confirm.close() } }
+            MButton { text: "Forget"; kind: "error"; onClicked: { Backend.removeDevice(page.removing); confirm.close() } }
         ]
     }
 }
