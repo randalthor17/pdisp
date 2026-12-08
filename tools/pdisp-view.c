@@ -1000,7 +1000,25 @@ int main(int argc, char **argv)
 					break;
 				}
 				if (type == PROTO_CTL_CLOSE) {
-					LOG("the daemon closed the session");
+					struct proto_close cl;
+					if (proto_close_decode(payload, plen, &cl) ==
+					    0) { /* what the app does with it */
+						int secs = proto_close_retry_secs(cl.reason);
+						if (secs == 0)
+							LOG("the daemon closed the session: reason %u, an app would "
+							    "not retry",
+							    cl.reason);
+						else if (secs > 0)
+							LOG("the daemon closed the session: reason %u, an app would "
+							    "retry for up to %d s",
+							    cl.reason, secs);
+						else
+							LOG("the daemon closed the session: reason %u, an app would "
+							    "retry as for a lost link",
+							    cl.reason);
+					} else {
+						LOG("the daemon closed the session");
+					}
 					done = true;
 					break;
 				}

@@ -384,3 +384,11 @@ test('m4 loopback, the codec that reaches the higher rate (h264 at 60 Hz)', m4_l
   is_parallel: false,
   timeout: 120,
   suite: 'integration')
+
+m15_disconnect = find_program('tests/m15_disconnect_check.sh')
+test('m15 the PC says why a session ended', m15_disconnect,
+  args: [pdispd, pdisp_view, pdisp_ctl, meson.current_build_dir() / 'm15-disconnect-artifacts'],
+  protocol: 'exitcode',
+  is_parallel: false,
+  timeout: 200,
+  suite: 'integration')
