@@ -31,6 +31,8 @@ Backend::Backend(const QString &socketPath, QObject *parent) : QObject(parent), 
 	m_retry.setInterval(1000);
 	connect(&m_retry, &QTimer::timeout, this, &Backend::tryConnect);
 	m_retry.start();
+	m_nearbyTimer.setInterval(3000);
+	connect(&m_nearbyTimer, &QTimer::timeout, this, &Backend::refreshNearby);
 	tryConnect();
 }
 
@@ -46,15 +48,20 @@ void Backend::onConnected()
 	emit connectedChanged();
 	send({{"cmd", "subscribe"}, {"pairing", true}});
 	refreshDevices();
+	refreshNearby();
+	m_nearbyTimer.start();
 }
 
 void Backend::onDisconnected()
 {
 	m_buf.clear();
+	m_nearbyTimer.stop();
 	if (m_connected) {
 		m_connected = false;
 		m_state.clear();
 		m_pairing.clear();
+		m_nearby.clear();
+		emit nearbyChanged();
 		emit connectedChanged();
 		emit stateChanged();
 		emit pairingChanged();
@@ -95,6 +102,13 @@ void Backend::handle(const QJsonObject &o)
 		if (reply == "devices" && o.value("ok").toBool()) {
 			m_devices = o.value("devices").toArray().toVariantList();
 			emit devicesChanged();
+		} else if (reply == "nearby" && o.value("ok").toBool()) {
+			const QVariantList list = o.value("nearby").toArray().toVariantList();
+			if (list != m_nearby) {
+				m_nearby = list;
+				emit nearbyChanged();
+			}
+			return; // polled: no error to show when the daemon has nothing to list
 		} else if (reply == "remove_device" && o.value("ok").toBool()) {
 			refreshDevices();
 		}
@@ -121,6 +135,18 @@ void Backend::answerPairing(int id, const QString &answer)
 void Backend::refreshDevices()
 {
 	send({{"cmd", "devices"}});
+}
+void Backend::refreshNearby()
+{
+	send({{"cmd", "nearby"}});
+}
+void Backend::pairDevice(const QString &address)
+{
+	send({{"cmd", "pair_device"}, {"address", address}});
+}
+void Backend::connectDevice(const QString &address)
+{
+	send({{"cmd", "connect_device"}, {"address", address}});
 }
 void Backend::removeDevice(const QString &fp)
 {

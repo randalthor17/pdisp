@@ -16,6 +16,8 @@ class Backend : public QObject
 	Q_PROPERTY(QVariantMap state READ state NOTIFY stateChanged) // the daemon's "state" event as it is: session,
 								     // monitor, config, usb_state, ...
 	Q_PROPERTY(QVariantList devices READ devices NOTIFY devicesChanged)
+	Q_PROPERTY(QVariantList nearby READ nearby NOTIFY nearbyChanged) // devices that announced themselves on the
+									 // network: name, address, fingerprint, paired
 	Q_PROPERTY(QVariantMap pairing READ pairing NOTIFY
 			   pairingChanged) // the open pairing request (id, name, fingerprint, code), empty if none
 	Q_PROPERTY(QString socketPath READ socketPath CONSTANT)
@@ -49,6 +51,10 @@ class Backend : public QObject
 	{
 		return m_pairing;
 	}
+	QVariantList nearby() const
+	{
+		return m_nearby;
+	}
 	QString socketPath() const
 	{
 		return m_path;
@@ -61,6 +67,9 @@ class Backend : public QObject
 	Q_INVOKABLE void disconnectDevice();
 	Q_INVOKABLE void answerPairing(int id, const QString &answer); // "always", "once" or "deny"
 	Q_INVOKABLE void refreshDevices();
+	Q_INVOKABLE void refreshNearby();
+	Q_INVOKABLE void pairDevice(const QString &address); // the PC opens a connection to the device and asks to pair
+	Q_INVOKABLE void connectDevice(const QString &address); // ... and to start a session with a paired device
 	Q_INVOKABLE void removeDevice(const QString &fingerprint);
 	Q_INVOKABLE void setConfig(const QString &key, int value);
 	Q_INVOKABLE void setConfigText(const QString &key, const QString &value);
@@ -70,6 +79,7 @@ class Backend : public QObject
 	void connectedChanged();
 	void stateChanged();
 	void devicesChanged();
+	void nearbyChanged();
 	void pairingChanged();
 	void pairingRequested(const QVariantMap &request);
 	void error(const QString &message); // a command the daemon refused
@@ -88,8 +98,9 @@ class Backend : public QObject
 	QString m_iconFont;
 	QLocalSocket m_sock;
 	QTimer m_retry;
+	QTimer m_nearbyTimer; // asks for the nearby devices every few seconds while connected
 	QByteArray m_buf;
 	bool m_connected = false;
 	QVariantMap m_state, m_pairing;
-	QVariantList m_devices;
+	QVariantList m_devices, m_nearby;
 };
