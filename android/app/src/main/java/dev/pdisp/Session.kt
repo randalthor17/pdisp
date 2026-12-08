@@ -218,6 +218,13 @@ class SessionController(private val activity: Activity, private val store: Store
         usbPresent = usbAllowed && !usb.accessoryList.isNullOrEmpty()
     }
 
+    /** Who the session is with, for the screens: the saved PC's name, the PC that connected to this device, or the cable. */
+    fun peerLabel(): String = when (val t = target) {
+        is Target.Host -> t.pc.name
+        is Target.Inbound -> inboundName.ifEmpty { "the PC" }
+        else -> "USB"
+    }
+
     /** The user forgets the pairing with a PC (it stays in the list as Not paired). When a session with it is running the PC is told, and forgets this device too. */
     fun unpair(pc: Pc) {
         if (handle != 0L && (target as? Target.Host)?.pc?.id == pc.id) {
@@ -229,6 +236,17 @@ class SessionController(private val activity: Activity, private val store: Store
         store.markPaired(pc.id, false)
         store.setFingerprint(pc.id, "")
         pairedVersion++
+    }
+
+    /** The user forgets the PC (or the cable's PC, or the one that connected to this device) from the menu of a running session: the session ends and the PC is told. */
+    fun forgetCurrentPc() {
+        val pc = (target as? Target.Host)?.pc
+        if (pc != null) {
+            unpair(pc)
+        } else if (handle != 0L) {
+            PdispNative.nativeForget(handle)
+            disconnect()
+        }
     }
 
     /** The user forgets every pairing: if a session is running its PC is told first. */

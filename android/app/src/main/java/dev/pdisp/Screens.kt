@@ -375,10 +375,10 @@ fun StatsOverlay(s: Stats?) {
 
 /** Opened with Back while streaming: the stream owns every touch, so the controls live behind the system's own gesture. */
 @Composable
-fun StreamMenu(c: SessionController, settings: Settings, onChange: (Settings) -> Unit, onDismiss: () -> Unit, onDisconnect: () -> Unit) {
+fun StreamMenu(c: SessionController, settings: Settings, onChange: (Settings) -> Unit, onDismiss: () -> Unit, onDisconnect: () -> Unit, onForget: () -> Unit) {
     val s = c.stats
     val target = c.target
-    val who = if (target is Target.Host) target.pc.name else "USB"
+    val who = c.peerLabel()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Connected to $who") },
@@ -390,6 +390,7 @@ fun StreamMenu(c: SessionController, settings: Settings, onChange: (Settings) ->
                     Text("Show statistics", Modifier.weight(1f))
                     Switch(checked = settings.showStats, onCheckedChange = { onChange(settings.copy(showStats = it)) })
                 }
+                TextButton(onClick = onForget) { Text("Forget this PC and disconnect") }
                 Text("Press Back again to return to the stream.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp))
             }

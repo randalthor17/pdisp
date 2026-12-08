@@ -165,7 +165,7 @@ class MainActivity : ComponentActivity() {
                 Phase.Streaming -> {
                     if (settings.showStats) StatsOverlay(session.stats)
                     if (menu) StreamMenu(session, settings, onChange = { settings = it; store.settings = it }, onDismiss = { menu = false },
-                        onDisconnect = { menu = false; session.disconnect() })
+                        onDisconnect = { menu = false; session.disconnect() }, onForget = { menu = false; session.forgetCurrentPc() })
                 }
             }
         }
