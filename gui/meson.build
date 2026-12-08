@@ -19,3 +19,8 @@ test('m11 gui against a real daemon', find_program('../tests/m11_gui_check.sh'),
   is_parallel: false,
   timeout: 120,
   suite: 'integration')
+
+# a QML syntax error makes the whole window fail to load; qmllint finds it without a display (the integration check m11 gui needs one)
+test('qml syntax', find_program(meson.project_source_root() / 'tests/qml_syntax_check.sh'),
+  args: [meson.current_source_dir() / 'qml'],
+  protocol: 'exitcode')

@@ -55,11 +55,10 @@ MDialog {
         MText { text: "No answer in " + dlg.left + " s refuses it."; kind: "label"; scale: "m"; color: Theme.fgSurfaceVariant }
     }
 
-    buttons: dlg.connecting ? [
+    // a pairing is for good (Pair); a connection is this one session (Connect): the same row, the buttons that fit are shown
+    buttons: [
         MButton { text: "Refuse"; kind: "text"; onClicked: Backend.answerPairing(dlg.req.id, "deny") },
-        MButton { text: "Connect"; kind: "filled"; iconName: "check"; onClicked: Backend.answerPairing(dlg.req.id, "once") }
-    ] : [
-        MButton { text: "Refuse"; kind: "text"; onClicked: Backend.answerPairing(dlg.req.id, "deny") },
-        MButton { text: "Pair"; kind: "filled"; iconName: "check"; onClicked: Backend.answerPairing(dlg.req.id, "always") }
+        MButton { visible: dlg.connecting; text: "Connect"; kind: "filled"; iconName: "check"; onClicked: Backend.answerPairing(dlg.req.id, "once") },
+        MButton { visible: !dlg.connecting; text: "Pair"; kind: "filled"; iconName: "check"; onClicked: Backend.answerPairing(dlg.req.id, "always") }
     ]
 }
