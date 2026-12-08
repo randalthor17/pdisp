@@ -197,6 +197,7 @@ struct pdispd {
 	char ks_path[1100];
 	char conf_path[1100]; /* the settings file a client can change; read at start */
 
+	int slot;		 /* the entry of cs.sess this session fills in (0 while the daemon serves one device) */
 	struct ctl_state cs;	 /* the state a GUI shows, kept up to date by the streaming loop */
 	atomic_int discovery_on; /* announce this PC on the network (mDNS); a client can switch it at run time */
 	atomic_int usb_on; /* look for USB cables (only meaningful when started with -u); a client can switch it at run

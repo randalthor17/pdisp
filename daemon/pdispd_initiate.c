@@ -35,7 +35,10 @@ int op_initiate(void *user, const char *address, int purpose, char *err, size_t 
 		snprintf(err, errcap, "this daemon runs without security (-I): it cannot pair or connect to a device");
 		return -EINVAL;
 	}
-	if (x->cs.session) {
+	bool any_session = false; /* a device is connected: one at a time, until the daemon serves several */
+	for (int i = 0; i < CTL_MAX_SESSIONS; i++)
+		any_session = any_session || (x->cs.sess[i].used && x->cs.sess[i].session);
+	if (any_session) {
 		snprintf(err, errcap, "a device is connected: disconnect it first (one at a time)");
 		return -EBUSY;
 	}
