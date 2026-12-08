@@ -8,6 +8,7 @@
 #include <limits.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <strings.h>
 #include <stdatomic.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -209,6 +210,8 @@ struct pdispd {
 		unsigned port;
 		int purpose;	   /* PROTO_PURPOSE_* */
 	} initiate;		   /* a pairing or a connection the PC starts (pdispd_initiate.c) */
+	atomic_int forget_notify;  /* the device that is connected was removed from the paired list: tell it (FORGET)
+				      before the session ends */
 	atomic_int disconnect_req; /* a client asked to end the session (set by the control thread, taken by the session
 				      loop) */
 	bool grace_active;	   /* the monitor is being kept for a lost device */

@@ -107,5 +107,15 @@ int op_remove_device(void *user, const char *prefix)
 	struct pdispd *x = user;
 	if (strlen(prefix) < 4 || !x->ks_path[0])
 		return -EINVAL;
-	return keystore_remove(x->ks_path, prefix);
+	int n = keystore_remove(x->ks_path, prefix);
+	if (n > 0 && x->have_dev_pub &&
+	    x->cs.session) { /* the device that is connected right now: tell it, and end its session */
+		char fp[IDENTITY_FINGERPRINT_LEN];
+		identity_fingerprint(x->dev_pub, fp);
+		if (!strncasecmp(fp, prefix, strlen(prefix))) {
+			atomic_store(&x->forget_notify, 1);
+			atomic_store(&x->disconnect_req, 1);
+		}
+	}
+	return n;
 }

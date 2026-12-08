@@ -45,6 +45,8 @@ enum proto_ctl_type {
 			   connect). The device answers ACCEPT (a pairing), HELLO (a connection) or REJECT */
 	PROTO_CTL_ACCEPT = 0x000a, /* device to PC: the device's user accepted the pairing; the PC's user confirms the
 				      code next, then PAIRED */
+	PROTO_CTL_FORGET = 0x000b, /* either side, while a session is up: I have forgotten your pairing, forget mine.
+				      The receiver removes the sender's key and the session ends */
 	PROTO_CTL_RECONFIGURE = 0x0010,
 	PROTO_CTL_RECONFIGURE_ACK = 0x0011,
 	PROTO_CTL_DISPLAY_CHANGED = 0x0012,

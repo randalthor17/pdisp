@@ -634,7 +634,8 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 	if (pdispd_stop)
 		return END_STOP;
 	if (!(ready && have_peer)) {
-		LOG("the phone did not finish setting up (READY %s, first datagram %s)", ready ? "seen" : "missing", have_peer ? "seen" : "missing");
+		LOG("the phone did not finish setting up (READY %s, first datagram %s)", ready ? "seen" : "missing",
+		    have_peer ? "seen" : "missing");
 		return END_LINK;
 	}
 	char addr[64];
@@ -779,6 +780,16 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 											 ? "the user chose Disconnect"
 											 : "it left the app");
 					end = why_closed == 1 ? END_LOCK : why_closed == 3 ? END_LINK : END_USER;
+					done = 1;
+					break;
+				}
+				if (type == PROTO_CTL_FORGET &&
+				    !x->C.insecure) { /* the device forgot this PC: forget it back */
+					char fp[IDENTITY_FINGERPRINT_LEN];
+					identity_fingerprint(c->dev.pub, fp);
+					int removed = keystore_remove(x->ks_path, fp);
+					LOG("the device forgot this PC: removed its key (%d removed)", removed);
+					end = END_USER;
 					done = 1;
 					break;
 				}
@@ -1051,6 +1062,9 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 		uint8_t cb[256];
 		struct proto_close cl;
 		memset(&cl, 0, sizeof cl);
+		if (end == END_PC_USER && atomic_exchange(&x->forget_notify, 0))
+			net_ctl_send(ctl, PROTO_CTL_FORGET, NULL,
+				     0);  /* the PC removed this device: it should forget the PC too */
 		if (end == END_PC_USER) { /* Disconnect on the PC: final */
 			cl.reason = PROTO_CLOSE_USER;
 			snprintf(cl.text, sizeof cl.text, "the PC ended the session");

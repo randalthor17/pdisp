@@ -1089,6 +1089,15 @@ int main(int argc, char **argv)
 					done = true;
 					break;
 				}
+				if (type == PROTO_CTL_FORGET) { /* the PC removed this device: forget the PC too */
+					char fp[IDENTITY_FINGERPRINT_LEN];
+					identity_fingerprint(pc.pub, fp);
+					if (pcs_path[0])
+						keystore_remove(pcs_path, fp);
+					LOG("the PC forgot this device: forgot the PC");
+					done = true;
+					break;
+				}
 				if (type == PROTO_CTL_CLOSE) {
 					struct proto_close cl;
 					if (proto_close_decode(payload, plen, &cl) ==

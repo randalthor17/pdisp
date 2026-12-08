@@ -52,6 +52,7 @@ Unknown message types are skipped by length. Receivers must never read past `len
 | 0x0008 | CONNECT_PENDING | PC to phone |
 | 0x0009 | INTENT | PC to device (when the PC opened the connection) |
 | 0x000a | ACCEPT | device to PC (a pairing the device's user accepted) |
+| 0x000b | FORGET | either side |
 | 0x0010 | RECONFIGURE | PC to phone |
 | 0x0011 | RECONFIGURE_ACK | phone to PC |
 | 0x0012 | DISPLAY_CHANGED | phone to PC |
@@ -101,6 +102,7 @@ extension TLVs (`u16 type, u16 length, value`); unknown TLVs are skipped, which 
 **REJECT**: `u16 reason` (1 no common version, 2 not authorised, 3 busy, 4 unsupported display, 5 pairing denied, 6 pairing timed out, 7 not paired: pair first, 8 the PC's user refused the connection, 9 the PC's user did not answer in time), `string text`.
 **PAIRED**: empty. Answer to a HELLO with purpose 1: the PC's user accepted and the PC stored the phone's key; the phone stores the PC's key too and the connection ends.
 **INTENT**: `u8 purpose` (0 connect, 1 pair), `string name` (the PC's name, for the device's screen). Sent by the PC when **it** opened the connection (to a device it found on the network): see 2.3b. **ACCEPT**: empty, device to PC: the device's user accepted the pairing.
+**FORGET**: empty. Either side, while a session is up: "I have forgotten your pairing". The receiver removes the sender's key from its list of paired devices and the session ends (the sender follows it with CLOSE reason 4). A side that forgets while the link is down cannot say so: the other side finds out at the next connection, when its CONNECT is answered REJECT 7 (not paired), and then shows the device or PC as not paired.
 **CONNECT_PENDING**: empty. Answer to a HELLO with purpose 0 from a paired key: the PC is asking its user to accept this connection (so the phone can show "waiting for the PC"); SETUP or REJECT follows.
 **READY**: empty. The phone has opened its UDP socket and configured its decoder; the PC then starts video with an IDR.
 

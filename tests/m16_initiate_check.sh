@@ -5,6 +5,7 @@
 #   - a pairing: the device accepts, the PC's user confirms the code (a no stores nothing, a yes stores the key on both sides); no session, no monitor
 #   - a connection to the paired device: the device accepts, and it streams without the PC's user being asked again
 #   - the state says what the connection is doing
+#   - removing the device that is connected (forgetting it) ends its session and tells it to forget the PC too (FORGET)
 # Needs niri, jq, a free evdi device and a VAAPI HEVC encoder (the connection case). Exits 77 (meson: skipped) otherwise.
 # usage: m16_initiate_check.sh <pdispd> <pdisp-view> <pdisp-ctl> [artifact-dir]
 set -u
@@ -90,4 +91,14 @@ echo "ok 4: connected from the PC: streaming, and the PC's user was not asked ag
 # 5. while a device is connected, another connection is not started
 C connect-device "127.0.0.1:$DEVPORT" | jq -e '.ok == false' >/dev/null || fail "a second connection was started while a device was connected"
 echo "ok 5: one connection at a time"
+
+# 6. removing the device that is connected (the PC forgets it) ends its session and tells it to forget the PC: FORGET, then the session ends
+fp=$(C devices | jq -r '.devices[0].fingerprint')
+C remove "$(echo "$fp" | cut -c1-9)" | jq -e '.removed == 1' >/dev/null || fail "the connected device was not removed"
+wait_for "state | jq -e '.session == null'" 10 || fail "removing the connected device did not end its session: $(state)"
+wait_viewer
+grep -q "the PC forgot this device" "$art/viewer.log" || fail "the device was not told that the PC forgot it"
+[ "$(grep -c '^[0-9a-f]\{64\}' "$art/dev/known_pcs" 2>/dev/null)" = 0 ] || fail "the device kept the PC's key"
+C devices | jq -e '.devices | length == 0' >/dev/null || fail "the PC still lists the device"
+echo "ok 6: forgetting a connected device ends its session, and it forgets the PC too"
 echo "PASS: pairing and connecting that the PC starts"
