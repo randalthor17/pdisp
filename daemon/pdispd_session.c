@@ -634,7 +634,7 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 	if (pdispd_stop)
 		return END_STOP;
 	if (!(ready && have_peer)) {
-		LOG("the phone did not finish setting up");
+		LOG("the phone did not finish setting up (READY %s, first datagram %s)", ready ? "seen" : "missing", have_peer ? "seen" : "missing");
 		return END_LINK;
 	}
 	char addr[64];

@@ -1193,8 +1193,20 @@ static void *run(void *arg)
 	struct sockaddr_in to;
 	memset(&to, 0, sizeof to);
 	if (s->usb_fd < 0) {
-		socklen_t pl = sizeof to;
-		getpeername(cfd, (struct sockaddr *)&to, &pl);
+		/* The peer of the control connection is where the video's datagrams go. A connection this device
+		 * accepted (a PC that found it on the network) comes in on Java's dual-stack socket, so its peer is an
+		 * IPv4-mapped IPv6 address: reading it into a sockaddr_in left the address as garbage and the first
+		 * datagram never reached the PC. Read it as whatever family it is. */
+		struct sockaddr_storage ps;
+		socklen_t pl = sizeof ps;
+		memset(&ps, 0, sizeof ps);
+		if (getpeername(cfd, (struct sockaddr *)&ps, &pl) == 0) {
+			to.sin_family = AF_INET;
+			if (ps.ss_family == AF_INET6) /* ::ffff:a.b.c.d: the four bytes at the end */
+				memcpy(&to.sin_addr, &((struct sockaddr_in6 *)&ps)->sin6_addr.s6_addr[12], 4);
+			else
+				to.sin_addr = ((struct sockaddr_in *)&ps)->sin_addr;
+		}
 		to.sin_port = htons(su.udp_port);
 	}
 #define DSEND(buf, n) dsend(s, ufd, &udp, &to, (buf), (n))
