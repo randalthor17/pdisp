@@ -1516,8 +1516,13 @@ JNIEXPORT void JNICALL Java_dev_pdisp_PdispNative_nativeStop(JNIEnv *env, jclass
 		return;
 	atomic_store(&s->close_reason, reason);
 	atomic_store(&s->stop, true);
-	pthread_mutex_lock(&s->ctl_mu); /* a handshake can block for 10 s: the UI thread must not wait that long */
-	if (s->ctl_fd >= 0)
+	/* A handshake or a pairing wait can block for 10 s or more: the UI thread must not wait that long, so the
+	 * socket is shut down to wake the thread. Once the stream is being set up the thread polls with short timeouts
+	 * and sees the stop flag itself, and it must keep the socket: it says goodbye (CLOSE, with the reason) on it
+	 * before it leaves. Shutting it down earlier made the goodbye go nowhere, so the PC took every Disconnect for a
+	 * lost link and kept the monitor for the grace period. */
+	pthread_mutex_lock(&s->ctl_mu);
+	if (s->ctl_fd >= 0 && atomic_load(&s->stage) < STAGE_VIDEO)
 		shutdown(s->ctl_fd, SHUT_RDWR);
 	pthread_mutex_unlock(&s->ctl_mu);
 	pthread_join(s->thread, NULL);
