@@ -6,6 +6,8 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <limits.h>
+#include <pthread.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -198,6 +200,15 @@ struct pdispd {
 	atomic_int discovery_on; /* announce this PC on the network (mDNS); a client can switch it at run time */
 	atomic_int usb_on; /* look for USB cables (only meaningful when started with -u); a client can switch it at run
 			      time */
+	struct mdns_browser *browser; /* the search for devices that announce themselves, while discovery is on */
+	pthread_mutex_t initiate_mu;
+	struct {
+		bool pending,
+			active; /* a request waits for the loop that waits for devices; one is being carried out */
+		char host[64];
+		unsigned port;
+		int purpose;	   /* PROTO_PURPOSE_* */
+	} initiate;		   /* a pairing or a connection the PC starts (pdispd_initiate.c) */
 	atomic_int disconnect_req; /* a client asked to end the session (set by the control thread, taken by the session
 				      loop) */
 	bool grace_active;	   /* the monitor is being kept for a lost device */
@@ -234,6 +245,9 @@ struct conn {
 	struct net_ctl ctl;
 	struct hs_peer dev; /* the authenticated device */
 	struct sockaddr_in peer;
+	bool have_hello; /* the HELLO was read already (a connection the PC started): serve() does not read one */
+	bool consented;	 /* the PC's user started this connection: serve() does not ask them again */
+	struct proto_hello hello;
 };
 
 /* ---- pdispd_settings.c: the settings file and the "set" command */
@@ -259,6 +273,13 @@ void teardown_output(struct pdispd *x);
 /* ---- pdispd_pairing.c: asking whether a new device may connect */
 int pair_device(struct pdispd *x, struct net_ctl *ctl, const struct hs_peer *peer, const char *ks_path);
 int authorize_connect(struct pdispd *x, struct net_ctl *ctl, const struct hs_peer *peer, const char *ks_path);
+int ask_pc_user(struct pdispd *x, const char *kind, const char *name, const char *fp, unsigned code, int timeout_ms);
+
+/* ---- pdispd_initiate.c: a pairing or a connection the PC starts */
+int op_initiate(void *user, const char *address, int purpose, char *err, size_t errcap);
+bool initiate_pending(struct pdispd *x);
+int initiate_connection(struct pdispd *x, struct conn *c);
+int op_nearby(void *user, struct jw *w);
 
 /* ---- pdispd_input.c: the phone's touchscreen and pen on this PC */
 void touch_stop(struct pdispd *x);
@@ -267,7 +288,8 @@ void handle_input(struct pdispd *x, const uint8_t *payload, size_t len, int ufd,
 
 /* ---- pdispd_control.c: what the control socket shows and does */
 void ctl_publish(struct pdispd *x);
-void discovery_apply(struct pdispd *x); /* start or stop the mDNS announcement to match the discovery switch (pdispd_session.c) */
+void discovery_apply(
+	struct pdispd *x); /* start or stop the mDNS announcement to match the discovery switch (pdispd_session.c) */
 void ctl_set_usb_state(struct pdispd *x, const char *s);
 void ctl_session_numbers(struct pdispd *x, uint64_t now);
 void ctl_session_begin(struct pdispd *x, const char *device);

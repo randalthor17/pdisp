@@ -1,4 +1,6 @@
-# Finding the PC on the network (mDNS)
+# Finding the PC on the network, and devices from the PC (mDNS)
+
+*Both directions.* A PC announces `_pdisp._tcp` and the app lists it (below). A device with discovery on announces `_pdisp-device._tcp` (name, port, key fingerprint) while its app is open, and the PC browses for it (`pdisp nearby`, the GUI's list) and can start a pairing or a connection from its side (docs/protocol.md 2.3b, `pdisp pair-device`, `pdisp connect-device`). The discovery switch (daemon: `pdisp set discovery off`; app: Settings) turns the announcing **and** the browsing off on that side. The PC asks every 3 s at first and every 30 s later; a device that left (TTL 0) is dropped at once, one that vanished when its record expires.
 
 `pdispd` announces itself with mDNS / DNS-SD (RFC 6762, 6763) so the app lists the PC without typing its address. No avahi is needed: the daemon has
 a small responder of its own (`daemon/mdns.c`); avahi or systemd-resolved can run beside it (they share UDP 5353).

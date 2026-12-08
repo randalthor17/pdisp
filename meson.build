@@ -150,7 +150,7 @@ test_stream = executable('test_stream', 'tests/test_stream.c', dependencies: pro
 test('video stream over a simulated link', test_stream, timeout: 300)
 
 # the daemon and the desktop test client
-pdispd = executable('pdispd', 'daemon/pdispd.c', 'daemon/pdispd_session.c', 'daemon/pdispd_mode.c', 'daemon/pdispd_input.c', 'daemon/pdispd_pairing.c', 'daemon/pdispd_rates.c', 'daemon/pdispd_control.c', 'daemon/pdispd_settings.c', 'daemon/codecs.c', 'daemon/codedsize.c', 'daemon/usblink.c', 'daemon/touch.c', 'daemon/control.c', 'daemon/json.c', 'daemon/mdns.c', 'daemon/ratestep.c', dependencies: [vdisplay_dep, encoder_dep, proto_dep, dependency('libusb-1.0'), dependency('threads')], install: true)
+pdispd = executable('pdispd', 'daemon/pdispd.c', 'daemon/pdispd_session.c', 'daemon/pdispd_mode.c', 'daemon/pdispd_input.c', 'daemon/pdispd_pairing.c', 'daemon/pdispd_initiate.c', 'daemon/pdispd_rates.c', 'daemon/pdispd_control.c', 'daemon/pdispd_settings.c', 'daemon/codecs.c', 'daemon/codedsize.c', 'daemon/usblink.c', 'daemon/touch.c', 'daemon/control.c', 'daemon/json.c', 'daemon/mdns.c', 'daemon/ratestep.c', dependencies: [vdisplay_dep, encoder_dep, proto_dep, dependency('libusb-1.0'), dependency('threads')], install: true)
 libav_deps = [dependency('libavcodec'), dependency('libavutil'), dependency('libswscale')]
 pdisp_view = executable('pdisp-view', 'tools/pdisp-view.c', 'tools/png.c', dependencies: [proto_dep, zlib_dep, dependency('threads'), dependency('sdl2'), meson.get_compiler('c').find_library('m')] + libav_deps)
 
@@ -388,6 +388,14 @@ test('m4 loopback, the codec that reaches the higher rate (h264 at 60 Hz)', m4_l
 m15_disconnect = find_program('tests/m15_disconnect_check.sh')
 test('m15 the PC says why a session ended', m15_disconnect,
   args: [pdispd, pdisp_view, pdisp_ctl, meson.current_build_dir() / 'm15-disconnect-artifacts'],
+  protocol: 'exitcode',
+  is_parallel: false,
+  timeout: 200,
+  suite: 'integration')
+
+m16_initiate = find_program('tests/m16_initiate_check.sh')
+test('m16 a pairing and a connection the PC starts', m16_initiate,
+  args: [pdispd, pdisp_view, pdisp_ctl, meson.current_build_dir() / 'm16-initiate-artifacts'],
   protocol: 'exitcode',
   is_parallel: false,
   timeout: 200,

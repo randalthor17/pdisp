@@ -126,6 +126,8 @@ static const char *state_json(char *out, size_t cap, const struct ctl_state *s)
 	jw_bool(&w, "usb_enabled", s->usb_enabled);
 	jw_bool(&w, "usb_capable", s->usb_capable);
 	jw_obj_end(&w);
+	if (s->initiate[0])
+		jw_str(&w, "initiate", s->initiate);
 	jw_obj_end(&w);
 	return jw_done(&w);
 }
@@ -237,6 +239,26 @@ static void handle_line(struct client *c, const char *line)
 			reply(c, &req, cmd, true, NULL, &w);
 		else
 			reply(c, &req, cmd, false, "too many devices to list", NULL);
+	} else if (!strcmp(cmd, "nearby")) {
+		char b[4096];
+		struct jw w;
+		jw_init(&w, b, sizeof b);
+		jw_obj_begin(&w);
+		if (G.ops.nearby)
+			G.ops.nearby(G.ops.user, &w);
+		jw_obj_end(&w);
+		if (jw_done(&w))
+			reply(c, &req, cmd, true, NULL, &w);
+		else
+			reply(c, &req, cmd, false, "too many devices to list", NULL);
+	} else if (!strcmp(cmd, "pair_device") || !strcmp(cmd, "connect_device")) {
+		const char *addr = json_get(&req, "address");
+		char err[96] = "";
+		int e = (addr && G.ops.initiate)
+				? G.ops.initiate(G.ops.user, addr, !strcmp(cmd, "pair_device") ? 1 : 0, err, sizeof err)
+				: -EINVAL;
+		reply(c, &req, cmd, e == 0, e == 0 ? NULL : (err[0] ? err : "give the address of a device (host:port)"),
+		      NULL);
 	} else if (!strcmp(cmd, "remove_device")) {
 		const char *fp = json_get(&req, "fingerprint");
 		int n = (fp && G.ops.remove_device) ? G.ops.remove_device(G.ops.user, fp) : -EINVAL;

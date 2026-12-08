@@ -30,10 +30,12 @@ struct ctl_state {
 	bool grace; /* the monitor is kept for a device that was lost */
 	/* settings, as they are now (the ones a client may change: see set_config) */
 	unsigned refresh_cap_hz, bitrate_kbps, max_bitrate_kbps, grace_secs, refine_frames, coded_scale_percent;
-	char codecs[16];  /* the codecs a session may use: "hevc,h264", "hevc" or "h264" */
-	bool discovery;	  /* the PC announces itself on the network */
-	bool usb_enabled; /* the daemon looks for USB cables (false also when it was not started with -u) */
-	bool usb_capable; /* it was started with -u, so the USB switch means something */
+	char codecs[16];    /* the codecs a session may use: "hevc,h264", "hevc" or "h264" */
+	bool discovery;	    /* the PC announces itself on the network */
+	bool usb_enabled;   /* the daemon looks for USB cables (false also when it was not started with -u) */
+	bool usb_capable;   /* it was started with -u, so the USB switch means something */
+	char initiate[160]; /* what the connection the PC started is doing ("waiting for SM-X510 to accept", "refused"),
+			       empty when none */
 };
 
 struct control_ops {
@@ -42,6 +44,11 @@ struct control_ops {
 	int (*remove_device)(void *user, const char *prefix); /* number removed, or a negative errno */
 	/* change one setting and keep it for the next start; 0 or a negative errno with the reason in err */
 	int (*set_config)(void *user, const char *key, const char *value, char *err, size_t errcap);
+	int (*nearby)(void *user, struct jw *w); /* append "nearby":[{name,address,fingerprint,paired}]: devices that
+						    announced themselves */
+	/* start a pairing (purpose 1) or a connection (0) to the device at "host:port"; 0 or a negative errno with the
+	 * reason in err */
+	int (*initiate)(void *user, const char *address, int purpose, char *err, size_t errcap);
 	void *user;
 };
 

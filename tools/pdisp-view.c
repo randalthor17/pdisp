@@ -757,7 +757,30 @@ int main(int argc, char **argv)
 	V.drop_rng = 0x2545f4914f6cdd1dull;
 
 	/* ---- control channel: HELLO, SETUP */
-	int cfd = net_tcp_connect(host, port);
+	const bool listen_mode = !strcmp(
+		host,
+		"-"); /* `pdisp-view - PORT`: the PC opens the connection (docs/protocol.md 2.3b), this is the device */
+	int cfd;
+	if (listen_mode) {
+		int lfd = net_tcp_listen(port);
+		if (lfd < 0) {
+			fprintf(stderr, "cannot listen on %u: %s\n", port, strerror(-lfd));
+			return 1;
+		}
+		printf("LISTENING %u\n", port);
+		fflush(stdout);
+		struct pollfd lp = {.fd = lfd, .events = POLLIN};
+		if (poll(&lp, 1, 60000) <= 0) {
+			fprintf(stderr, "nobody connected\n");
+			return 1;
+		}
+		cfd = accept(lfd, NULL, NULL);
+		close(lfd);
+		if (cfd >= 0)
+			net_tune_tcp(cfd);
+	} else {
+		cfd = net_tcp_connect(host, port);
+	}
 	if (cfd < 0) {
 		fprintf(stderr, "cannot connect to %s:%u: %s\n", host, port, strerror(-cfd));
 		return 1;
@@ -792,7 +815,8 @@ int main(int argc, char **argv)
 		char fp[IDENTITY_FINGERPRINT_LEN];
 		identity_fingerprint(id.pub, fp);
 		LOG("%s identity in %s, key %s", created ? "created a new" : "using the", dir, fp);
-		e = hs_initiate(&ctl, &id, "pdisp-view", 10000, &pc, &udp);
+		e = listen_mode ? hs_respond(&ctl, &id, "pdisp-view", 10000, &pc, &udp)
+				: hs_initiate(&ctl, &id, "pdisp-view", 10000, &pc, &udp);
 		if (e) {
 			fprintf(stderr, "the secure handshake failed: %s\n", strerror(-e));
 			return 4;
@@ -804,6 +828,49 @@ int main(int argc, char **argv)
 		LOG("PC '%s' key %s%s, code %06u", pc.name, pcfp, new_pc ? " (not paired before)" : "", pc.sas);
 		printf("PAIRING code=%06u pc_key=%s new_pc=%d\n", pc.sas, pcfp, new_pc);
 		fflush(stdout);
+	}
+
+	if (listen_mode) { /* the PC says what it wants; this stand-in's user accepts (it is the test of the PC's side)
+			    */
+		if (insecure) {
+			fprintf(stderr, "listening needs the secure protocol\n");
+			return 2;
+		}
+		uint16_t it;
+		const uint8_t *ip;
+		size_t in;
+		struct proto_intent want;
+		if (net_ctl_recv(&ctl, &it, &ip, &in, 20000) != 1 || it != PROTO_CTL_INTENT ||
+		    proto_intent_decode(ip, in, &want) != 0) {
+			fprintf(stderr, "no INTENT from the PC\n");
+			return 1;
+		}
+		LOG("the PC '%s' wants to %s", want.name, want.purpose == PROTO_PURPOSE_PAIR ? "pair" : "connect");
+		printf("INTENT %s code=%06u\n", want.purpose == PROTO_PURPOSE_PAIR ? "pair" : "connect", pc.sas);
+		fflush(stdout);
+		if (want.purpose == PROTO_PURPOSE_PAIR) {
+			net_ctl_send(&ctl, PROTO_CTL_ACCEPT, NULL, 0);
+			int pr = net_ctl_recv(&ctl, &it, &ip, &in, 120000);
+			if (pr == 1 && it == PROTO_CTL_PAIRED) {
+				if (keystore_add(pcs_path, pc.pub, pc.name) == 0)
+					LOG("remembered this PC");
+				LOG("paired");
+				printf("PAIRED\n");
+				return 0;
+			}
+			fprintf(stderr, "the PC did not pair\n");
+			return 5;
+		}
+		if (new_pc) { /* a connection needs a pairing first */
+			struct proto_reject rj = {.reason = 7};
+			snprintf(rj.text, sizeof rj.text, "this device is not paired with that PC: pair first");
+			uint8_t rb[256];
+			int rn = proto_reject_encode(&rj, rb, sizeof rb);
+			if (rn > 0)
+				net_ctl_send(&ctl, PROTO_CTL_REJECT, rb, (size_t)rn);
+			fprintf(stderr, "not paired with this PC\n");
+			return 5;
+		}
 	}
 
 	struct proto_hello hello;

@@ -289,6 +289,13 @@ int acquire_peer(struct pdispd *x, struct conn *c, uint64_t deadline_us)
 			if (pdispd_stop)
 				return -ECANCELED;
 			discovery_apply(x);
+			if (initiate_pending(x)) { /* the PC's user chose a device to pair with or connect to */
+				if (initiate_connection(x, c)) {
+					x->usb_conn = false;
+					return 0;
+				}
+				continue;
+			}
 			if (atomic_exchange(&x->disconnect_req, 0))
 				return -ECONNABORTED; /* a client asked to remove the monitor that is waiting for a lost
 							 device */
@@ -461,8 +468,10 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 	const uint8_t *payload;
 	size_t plen;
 	struct proto_hello hello;
-	if (net_ctl_recv(ctl, &type, &payload, &plen, x->usb_conn ? 120000 : 10000) != 1 || type != PROTO_CTL_HELLO ||
-	    proto_hello_decode(payload, plen, &hello) != 0) {
+	if (c->have_hello) { /* a connection the PC started: the device's HELLO came with its answer */
+		hello = c->hello;
+	} else if (net_ctl_recv(ctl, &type, &payload, &plen, x->usb_conn ? 120000 : 10000) != 1 ||
+		   type != PROTO_CTL_HELLO || proto_hello_decode(payload, plen, &hello) != 0) {
 		LOG("no valid HELLO from the phone");
 		return END_REJECTED;
 	}
@@ -479,7 +488,8 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 			pair_device(x, ctl, &c->dev, x->ks_path);
 		return END_REJECTED; /* nobody was served: a monitor kept for a lost device is as it was */
 	}
-	if (!x->C.insecure && !authorize_connect(x, ctl, &c->dev, x->ks_path))
+	if (!x->C.insecure && !c->consented &&
+	    !authorize_connect(x, ctl, &c->dev, x->ks_path)) /* consented: the PC's user started it */
 		return END_REJECTED;
 	/* the video codec: what the phone can decode, within what this PC allows (the encoder is opened in bring_up,
 	 * which may find the GPU cannot do the best one) */
@@ -1103,6 +1113,17 @@ static void announce_start(struct pdispd *x)
 
 void discovery_apply(struct pdispd *x)
 {
+	/* the PC looks for devices that announce themselves while discovery is on (the same switch as its own
+	 * announcement) */
+	pthread_mutex_lock(&x->initiate_mu);
+	if (atomic_load(&x->discovery_on) && !x->browser && !x->C.insecure) {
+		if (mdns_browse_start(MDNS_DEVICE_SERVICE, &x->browser) != 0)
+			x->browser = NULL;
+	} else if (!atomic_load(&x->discovery_on) && x->browser) {
+		mdns_browse_stop(x->browser);
+		x->browser = NULL;
+	}
+	pthread_mutex_unlock(&x->initiate_mu);
 	const bool want = x->lfd >= 0 && !x->C.no_mdns && atomic_load(&x->discovery_on);
 	if (want && !x->mdns) {
 		announce_start(x);
@@ -1161,6 +1182,8 @@ int run_session(struct pdispd *x, double run_secs)
 		if (cpath[0] && strcmp(cpath, "none")) {
 			const struct control_ops ops = {.disconnect = op_disconnect,
 							.devices = op_devices,
+							.nearby = op_nearby,
+							.initiate = op_initiate,
 							.remove_device = op_remove_device,
 							.set_config = op_set_config,
 							.user = x};
@@ -1235,6 +1258,8 @@ int run_session(struct pdispd *x, double run_secs)
 	}
 	mdns_stop(x->mdns);
 	x->mdns = NULL;
+	mdns_browse_stop(x->browser);
+	x->browser = NULL;
 	teardown_output(x);
 	control_stop();
 	if (x->lfd >= 0)

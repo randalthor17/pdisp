@@ -77,7 +77,7 @@ static int ask_command(const char *cmd, const char *kind, const char *name, cons
 /* Asks the PC's user, through the first way that exists: a GUI that listens for requests, the -A command, or the
  * terminal. `kind` is "pair" or "connect". Returns 'y' (allow for good: only meaningful for pairing), 'o' (this time
  * only), 'n', or -1 when nobody answered in time. */
-static int ask_user(struct pdispd *x, const char *kind, const char *name, const char *fp, unsigned code, int timeout_ms)
+int ask_pc_user(struct pdispd *x, const char *kind, const char *name, const char *fp, unsigned code, int timeout_ms)
 {
 	int a = control_pair_ask(kind, name, fp, code, timeout_ms, &pdispd_stop);
 	if (a != -2)
@@ -128,7 +128,7 @@ int pair_device(struct pdispd *x, struct net_ctl *ctl, const struct hs_peer *pee
 		LOG("WARNING: -P accept: pairing '%s' without asking", peer->name);
 	} else {
 		net_ctl_send(ctl, PROTO_CTL_PAIRING_REQUIRED, NULL, 0); /* the device shows its own copy of the code */
-		a = ask_user(x, "pair", peer->name, fp, peer->sas, 90000);
+		a = ask_pc_user(x, "pair", peer->name, fp, peer->sas, 90000);
 	}
 	if (a == 'y') { /* pairing is for good: "this time only" is not an answer to it, so it does not pair */
 		int e = keystore_add(ks_path, peer->pub, peer->name);
@@ -188,7 +188,7 @@ int authorize_connect(struct pdispd *x, struct net_ctl *ctl, const struct hs_pee
 	}
 	net_ctl_send(ctl, PROTO_CTL_CONNECT_PENDING, NULL, 0); /* so the device can say it is waiting for the PC */
 	LOG("'%s' (key %s) asks to connect: asking the user", known, fp);
-	int a = ask_user(x, "connect", known, fp, 0, 30000);
+	int a = ask_pc_user(x, "connect", known, fp, 0, 30000);
 	if (a == 'y' || a == 'o') {
 		LOG("connection of '%s' accepted", known);
 		return 1;

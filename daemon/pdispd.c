@@ -33,6 +33,7 @@ static void pdispd_init(struct pdispd *x)
 			       .grace_secs = 30,
 			       .codecs = CODEC_SET_ALL,
 			       .coded_percent = 100};
+	pthread_mutex_init(&x->initiate_mu, NULL);
 	atomic_store(&x->discovery_on, 1);
 	atomic_store(&x->usb_on, 1);
 	x->brightness = -1;
