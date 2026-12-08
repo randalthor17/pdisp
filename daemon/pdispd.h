@@ -197,6 +197,9 @@ struct pdispd {
 	char ks_path[1100];
 	char conf_path[1100]; /* the settings file a client can change; read at start */
 
+	struct pdispd *root;	 /* the daemon's shared part (itself, until sessions run in threads of their own): the
+				    control state, the switches, the PC-started request */
+	pthread_mutex_t cs_mu;	 /* guards cs, which every session fills in */
 	int slot;		 /* the entry of cs.sess this session fills in (0 while the daemon serves one device) */
 	struct ctl_state cs;	 /* the state a GUI shows, kept up to date by the streaming loop */
 	atomic_int discovery_on; /* announce this PC on the network (mDNS); a client can switch it at run time */

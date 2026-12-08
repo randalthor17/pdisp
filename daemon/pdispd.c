@@ -21,6 +21,8 @@ uint64_t pdispd_t_start;
 static void pdispd_init(struct pdispd *x)
 {
 	memset(x, 0, sizeof *x);
+	x->root = x;
+	pthread_mutex_init(&x->cs_mu, NULL);
 	x->C = (struct config){.connect_mode = PAIR_ASK,
 			       .port = 47110,
 			       .max_hz_mhz = 0, /* 0: auto, no cap: the best rate the device offers */
@@ -33,9 +35,9 @@ static void pdispd_init(struct pdispd *x)
 			       .grace_secs = 30,
 			       .codecs = CODEC_SET_ALL,
 			       .coded_percent = 100};
-	pthread_mutex_init(&x->initiate_mu, NULL);
-	atomic_store(&x->discovery_on, 1);
-	atomic_store(&x->usb_on, 1);
+	pthread_mutex_init(&x->root->initiate_mu, NULL);
+	atomic_store(&x->root->discovery_on, 1);
+	atomic_store(&x->root->usb_on, 1);
 	x->brightness = -1;
 	x->brightness_sent = -1;
 	x->lfd = -1;

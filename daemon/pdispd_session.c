@@ -321,13 +321,13 @@ int acquire_peer(struct pdispd *x, struct conn *c, uint64_t deadline_us)
 			} else {
 				service_display(x);
 			}
-			if (x->C.usb && !atomic_load(&x->usb_on)) {
+			if (x->C.usb && !atomic_load(&x->root->usb_on)) {
 				ctl_set_usb_state(x, "off"); /* switched off: no cable is looked for */
 				if (x->lfd < 0)
 					poll(NULL, 0,
 					     200); /* a cable is all this daemon serves: nothing else to wait on */
 			} else if (x->C.usb) {
-				if (!strcmp(x->cs.usb_state, "off"))
+				if (!strcmp(x->root->cs.usb_state, "off"))
 					ctl_set_usb_state(x, "waiting"); /* just switched on */
 				int rd, wr;
 				int e = usblink_open(x->lfd >= 0 ? 300 : 500, x->C.usb_vid,
@@ -1118,7 +1118,7 @@ static void announce_start(struct pdispd *x)
 	}
 	struct mdns_svc ms;
 	mdns_svc_init(&ms, inst, label, (uint16_t)x->C.port, txt);
-	int me = mdns_start(&ms, &x->mdns);
+	int me = mdns_start(&ms, &x->root->mdns);
 	if (me == 0)
 		LOG("announcing \"%s\" on the local network (mDNS)", inst);
 	else
@@ -1129,21 +1129,21 @@ void discovery_apply(struct pdispd *x)
 {
 	/* the PC looks for devices that announce themselves while discovery is on (the same switch as its own
 	 * announcement) */
-	pthread_mutex_lock(&x->initiate_mu);
-	if (atomic_load(&x->discovery_on) && !x->browser && !x->C.insecure) {
-		if (mdns_browse_start(MDNS_DEVICE_SERVICE, &x->browser) != 0)
-			x->browser = NULL;
-	} else if (!atomic_load(&x->discovery_on) && x->browser) {
-		mdns_browse_stop(x->browser);
-		x->browser = NULL;
+	pthread_mutex_lock(&x->root->initiate_mu);
+	if (atomic_load(&x->root->discovery_on) && !x->root->browser && !x->C.insecure) {
+		if (mdns_browse_start(MDNS_DEVICE_SERVICE, &x->root->browser) != 0)
+			x->root->browser = NULL;
+	} else if (!atomic_load(&x->root->discovery_on) && x->root->browser) {
+		mdns_browse_stop(x->root->browser);
+		x->root->browser = NULL;
 	}
-	pthread_mutex_unlock(&x->initiate_mu);
-	const bool want = x->lfd >= 0 && !x->C.no_mdns && atomic_load(&x->discovery_on);
-	if (want && !x->mdns) {
+	pthread_mutex_unlock(&x->root->initiate_mu);
+	const bool want = x->lfd >= 0 && !x->C.no_mdns && atomic_load(&x->root->discovery_on);
+	if (want && !x->root->mdns) {
 		announce_start(x);
-	} else if (!want && x->mdns) {
-		mdns_stop(x->mdns);
-		x->mdns = NULL;
+	} else if (!want && x->root->mdns) {
+		mdns_stop(x->root->mdns);
+		x->root->mdns = NULL;
 		LOG("no longer announcing on the local network");
 		ctl_publish(x);
 	}
@@ -1270,10 +1270,10 @@ int run_session(struct pdispd *x, double run_secs)
 			ctl_publish(x);
 		}
 	}
-	mdns_stop(x->mdns);
-	x->mdns = NULL;
-	mdns_browse_stop(x->browser);
-	x->browser = NULL;
+	mdns_stop(x->root->mdns);
+	x->root->mdns = NULL;
+	mdns_browse_stop(x->root->browser);
+	x->root->browser = NULL;
 	teardown_output(x);
 	control_stop();
 	if (x->lfd >= 0)

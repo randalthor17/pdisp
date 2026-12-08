@@ -1,34 +1,44 @@
 /* pdispd: what the control socket publishes (docs/control.md) and the operations it can call back. */
 #include "pdispd.h"
 
+/* The state is shared by all sessions: each fills in its own slot (x->slot) under the root's lock, and the whole of it
+ * is copied to the control thread. */
 void ctl_publish(struct pdispd *x)
 {
-	x->cs.usb = x->C.usb && atomic_load(&x->usb_on);
-	x->cs.usb_enabled = x->cs.usb;
-	x->cs.usb_capable = x->C.usb;
-	x->cs.discovery = x->lfd >= 0 && !x->C.no_mdns && atomic_load(&x->discovery_on);
-	x->cs.net = x->lfd >= 0;
-	x->cs.port = x->C.port;
-	x->cs.sess[x->slot].monitor = x->D.vd != NULL;
-	x->cs.sess[x->slot].used = x->cs.sess[x->slot].monitor || x->cs.sess[x->slot].session;
-	if (x->cs.sess[x->slot].monitor)
-		connector_name(x, x->cs.sess[x->slot].connector, sizeof x->cs.sess[x->slot].connector);
+	struct pdispd *r = x->root;
+	pthread_mutex_lock(&r->cs_mu);
+	struct ctl_state *cs = &r->cs;
+	struct ctl_session *me = &cs->sess[x->slot];
+	cs->usb = x->C.usb && atomic_load(&r->usb_on);
+	cs->usb_enabled = cs->usb;
+	cs->usb_capable = x->C.usb;
+	cs->discovery = x->lfd >= 0 && !x->C.no_mdns && atomic_load(&r->discovery_on);
+	cs->net = x->lfd >= 0;
+	cs->port = x->C.port;
+	me->monitor = x->D.vd != NULL;
+	me->used = me->monitor || me->session;
+	if (me->monitor)
+		connector_name(x, me->connector, sizeof me->connector);
 	else
-		x->cs.sess[x->slot].connector[0] = 0;
-	x->cs.sess[x->slot].grace = x->grace_active && x->cs.sess[x->slot].monitor && !x->cs.sess[x->slot].session;
-	x->cs.refresh_cap_hz = x->C.max_hz_mhz / 1000;
-	x->cs.bitrate_kbps = x->C.bitrate;
-	x->cs.max_bitrate_kbps = x->C.max_bitrate;
-	x->cs.grace_secs = x->C.grace_secs;
-	x->cs.refine_frames = x->C.refine_frames;
-	x->cs.coded_scale_percent = x->C.coded_percent;
-	codec_set_format(x->C.codecs, x->cs.codecs, sizeof x->cs.codecs);
-	control_publish(&x->cs);
+		me->connector[0] = 0;
+	me->grace = x->grace_active && me->monitor && !me->session;
+	cs->refresh_cap_hz = x->C.max_hz_mhz / 1000;
+	cs->bitrate_kbps = x->C.bitrate;
+	cs->max_bitrate_kbps = x->C.max_bitrate;
+	cs->grace_secs = x->C.grace_secs;
+	cs->refine_frames = x->C.refine_frames;
+	cs->coded_scale_percent = x->C.coded_percent;
+	codec_set_format(x->C.codecs, cs->codecs, sizeof cs->codecs);
+	control_publish(cs);
+	pthread_mutex_unlock(&r->cs_mu);
 }
 
 void ctl_set_usb_state(struct pdispd *x, const char *s)
 {
-	snprintf(x->cs.usb_state, sizeof x->cs.usb_state, "%s", x->C.usb && atomic_load(&x->usb_on) ? s : "off");
+	pthread_mutex_lock(&x->root->cs_mu);
+	snprintf(x->root->cs.usb_state, sizeof x->root->cs.usb_state, "%s",
+		 x->C.usb && atomic_load(&x->root->usb_on) ? s : "off");
+	pthread_mutex_unlock(&x->root->cs_mu);
 	ctl_publish(x);
 }
 
@@ -36,35 +46,40 @@ void ctl_set_usb_state(struct pdispd *x, const char *s)
 void ctl_session_numbers(struct pdispd *x, uint64_t now)
 {
 	const struct vsend_stats *st = vsend_stats(x->D.vs);
-	x->cs.sess[x->slot].width = x->D.width;
-	x->cs.sess[x->slot].height = x->D.height;
-	x->cs.sess[x->slot].coded_width = x->D.coded_w;
-	x->cs.sess[x->slot].coded_height = x->D.coded_h;
-	x->cs.sess[x->slot].refresh_hz = x->D.refresh_mhz / 1000.0;
-	x->cs.sess[x->slot].session_secs = (now - x->session_start_us) / 1e6;
 	double dt = (now - x->pub_us) / 1e6;
+	pthread_mutex_lock(&x->root->cs_mu);
+	struct ctl_session *me = &x->root->cs.sess[x->slot];
+	me->width = x->D.width;
+	me->height = x->D.height;
+	me->coded_width = x->D.coded_w;
+	me->coded_height = x->D.coded_h;
+	me->refresh_hz = x->D.refresh_mhz / 1000.0;
+	me->session_secs = (now - x->session_start_us) / 1e6;
 	if (dt > 0.2) {
-		x->cs.sess[x->slot].fps = (double)(x->D.frames_encoded - x->pub_frames) / dt;
+		me->fps = (double)(x->D.frames_encoded - x->pub_frames) / dt;
 		x->pub_frames = x->D.frames_encoded;
 		x->pub_us = now;
 	}
-	x->cs.sess[x->slot].bitrate_mbps = vsend_bitrate_kbps(x->D.vs) / 1000.0;
-	x->cs.sess[x->slot].queue_ms = vsend_queue_delay_us(x->D.vs) / 1000.0;
-	x->cs.sess[x->slot].phone_queue_ms = st->fb_queue_max_us / 1000.0;
-	x->cs.sess[x->slot].phone_decode_ms = st->fb_decode_max_x10 / 10.0;
-	x->cs.sess[x->slot].frames_lost = st->frames_lost;
-	x->cs.sess[x->slot].idr_frames = x->D.idr_frames;
-	x->cs.sess[x->slot].repair_packets = st->repair_packets;
+	me->bitrate_mbps = vsend_bitrate_kbps(x->D.vs) / 1000.0;
+	me->queue_ms = vsend_queue_delay_us(x->D.vs) / 1000.0;
+	me->phone_queue_ms = st->fb_queue_max_us / 1000.0;
+	me->phone_decode_ms = st->fb_decode_max_x10 / 10.0;
+	me->frames_lost = st->frames_lost;
+	me->idr_frames = x->D.idr_frames;
+	me->repair_packets = st->repair_packets;
+	pthread_mutex_unlock(&x->root->cs_mu);
 	ctl_publish(x);
 }
 
 void ctl_session_begin(struct pdispd *x, const char *device)
 {
-	snprintf(x->cs.sess[x->slot].device, sizeof x->cs.sess[x->slot].device, "%s", device);
-	snprintf(x->cs.sess[x->slot].transport, sizeof x->cs.sess[x->slot].transport, "%s",
-		 x->usb_conn ? "usb" : "network");
-	snprintf(x->cs.sess[x->slot].codec, sizeof x->cs.sess[x->slot].codec, "%s", codec_name(x->D.codec));
-	x->cs.sess[x->slot].session = true;
+	pthread_mutex_lock(&x->root->cs_mu);
+	struct ctl_session *me = &x->root->cs.sess[x->slot];
+	snprintf(me->device, sizeof me->device, "%s", device);
+	snprintf(me->transport, sizeof me->transport, "%s", x->usb_conn ? "usb" : "network");
+	snprintf(me->codec, sizeof me->codec, "%s", codec_name(x->D.codec));
+	me->session = true;
+	pthread_mutex_unlock(&x->root->cs_mu);
 	x->session_start_us = x->pub_us = net_now_us();
 	x->pub_frames = x->D.frames_encoded;
 	ctl_session_numbers(x, x->pub_us);
@@ -72,8 +87,11 @@ void ctl_session_begin(struct pdispd *x, const char *device)
 
 void ctl_session_end(struct pdispd *x)
 {
-	x->cs.sess[x->slot].session = false;
-	x->cs.sess[x->slot].fps = x->cs.sess[x->slot].bitrate_mbps = x->cs.sess[x->slot].queue_ms = 0;
+	pthread_mutex_lock(&x->root->cs_mu);
+	struct ctl_session *me = &x->root->cs.sess[x->slot];
+	me->session = false;
+	me->fps = me->bitrate_mbps = me->queue_ms = 0;
+	pthread_mutex_unlock(&x->root->cs_mu);
 	ctl_publish(x);
 }
 
@@ -111,7 +129,8 @@ int op_remove_device(void *user, const char *prefix)
 		return -EINVAL;
 	int n = keystore_remove(x->ks_path, prefix);
 	if (n > 0 && x->have_dev_pub &&
-	    x->cs.sess[x->slot].session) { /* the device that is connected right now: tell it, and end its session */
+	    x->root->cs.sess[x->slot]
+		    .session) { /* the device that is connected right now: tell it, and end its session */
 		char fp[IDENTITY_FINGERPRINT_LEN];
 		identity_fingerprint(x->dev_pub, fp);
 		if (!strncasecmp(fp, prefix, strlen(prefix))) {
