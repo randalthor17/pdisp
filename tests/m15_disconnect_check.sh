@@ -15,7 +15,8 @@ skip() { echo "SKIP: $*"; exit 77; }
 PORT=${PDISP_TEST_PORT:-24125}
 sock=$(mktemp -u /tmp/pdisp-ctl-XXXXXX.sock) # a short path: Unix socket paths are limited to 107 characters
 dpid=; vpid=
-cleanup() { for p in $vpid $dpid; do [ -n "$p" ] && { kill -9 "$p" 2>/dev/null; }; done; wait 2>/dev/null; rm -f "$sock"; }
+kill_tree() { [ -n "$1" ] && { pkill -9 -P "$1" 2>/dev/null; kill -9 "$1" 2>/dev/null; }; } # the daemon forks one child per session: both go
+cleanup() { kill_tree "$vpid"; kill_tree "$dpid"; wait 2>/dev/null; rm -f "$sock"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $*"; echo "--- daemon:"; grep -v '^\[libevdi\|^libva' "$art/daemon.log" 2>/dev/null | tail -12; echo "--- viewer:"; tail -8 "$art/viewer.log" 2>/dev/null; exit 1; }
 mkdir -p "$art/pc"; chmod 700 "$art/pc"
@@ -41,7 +42,7 @@ wait_viewer() {
 	kill -0 "$vpid" 2>/dev/null && fail "$1: the viewer was still running 20 s after the session ended"
 	wait "$vpid" 2>/dev/null; vpid=
 }
-stop_daemon() { kill -9 "$dpid" 2>/dev/null; wait "$dpid" 2>/dev/null; dpid=; }
+stop_daemon() { kill_tree "$dpid"; wait "$dpid" 2>/dev/null; dpid=; sleep 0.5; }
 
 echo "-- 1. Disconnect on the PC: reason 4, no retry"
 start_case disconnect
@@ -66,7 +67,7 @@ echo "   ok"; stop_daemon
 
 echo "-- 4. the daemon dies (SIGKILL): no goodbye, a lost link"
 start_case sigkill
-kill -9 "$dpid"; wait "$dpid" 2>/dev/null; dpid=
+kill_tree "$dpid"; wait "$dpid" 2>/dev/null; dpid=
 wait_viewer sigkill
 grep -q "closed the session" "$art/viewer.log" && fail "a killed daemon cannot have sent CLOSE"
 grep -q "control connection closed" "$art/viewer.log" || fail "the viewer did not notice the vanished connection"

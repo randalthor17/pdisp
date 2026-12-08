@@ -248,7 +248,10 @@ int main(int argc, char **argv)
 			while (waitpid(pid, &status, 0) < 0 && errno == EINTR && !pdispd_stop) {
 			}
 			if (pdispd_stop) {
-				kill(pid, SIGTERM);
+				kill(pid, pdispd_stop == SIGINT
+						  ? SIGINT
+						  : SIGTERM); /* the same signal: Ctrl-C ends the session for good, a
+								 stop may be followed by a start */
 				waitpid(pid, &status, 0);
 				break;
 			}
