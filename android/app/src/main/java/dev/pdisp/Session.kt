@@ -61,6 +61,9 @@ class SessionController(private val activity: Activity, private val store: Store
     var wantConnected = false; private set
     /** After the PC said it was going away (a service restart): when the app stops trying, in ms; 0 while there is no such limit. */
     private var retryUntilMs = 0L
+    /** The user chose Disconnect over the cable: an attach intent that arrives while the same cable is still in (the PC switching the device again)
+     *  is not an invitation. Cleared by an unplug, or by the user connecting by hand. */
+    var usbEndedByUser = false; private set
     private var surface: Surface? = null
     private var pendingAccessory: UsbAccessory? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -104,6 +107,7 @@ class SessionController(private val activity: Activity, private val store: Store
 
     fun connectUsb(acc: UsbAccessory) {
         problem = null
+        usbEndedByUser = false
         wantConnected = true
         if (handle != 0L) {
             if (target !is Target.Host) return // a session over the cable is already running
@@ -140,6 +144,7 @@ class SessionController(private val activity: Activity, private val store: Store
 
     /** The user ends the connection: no reconnecting, and the PC removes the monitor at once. */
     fun disconnect() {
+        if (target is Target.Usb) usbEndedByUser = true
         wantConnected = false
         retryUntilMs = 0
         pendingAccessory = null
@@ -148,6 +153,11 @@ class SessionController(private val activity: Activity, private val store: Store
         stopSession(PROTO_CLOSE_USER) // on purpose: the PC removes the monitor at once and does not expect us back
         phase = Phase.Idle
         target = null
+    }
+
+    /** The cable was unplugged: the next plug-in is a new one. */
+    fun accessoryDetached() {
+        usbEndedByUser = false
     }
 
     fun displayChanged() {

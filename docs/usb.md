@@ -38,6 +38,9 @@ Not tested: other vendors, RNDIS/tethering and MIDI modes, USB hubs and docks, A
   finished. The daemon now waits 5 s between requests.
 - **Leaving the app ends the session on purpose.** Opening a system screen on top of the app (the USB mode chooser) stops the app's
   surface, so the session is closed "on purpose" and the monitor is removed at once (lifecycle design). It reconnects when the app is back.
+- **Disconnect over the cable is not undone by the cable.** After the user chooses Disconnect on the phone or the PC, the app ignores the next
+  "accessory attached" intent while the same cable stays in (the PC switching the device again is not an invitation), and connects again when the cable has been
+  unplugged and plugged in, or when the user opens the app by hand. The app hears the unplug through `ACTION_USB_ACCESSORY_DETACHED` while it is running.
 - `PDISP_USB_DEBUG=1` makes the daemon print what it does to each USB device.
 
 ## The app freezing ("pdisp isn't responding") with an unanswered USB session

@@ -47,6 +47,10 @@ class MainActivity : ComponentActivity() {
     private val touch = TouchForwarder()
     private lateinit var discovery: Discovery
 
+    private val detachReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = session.accessoryDetached()
+    }
+
     private val permissionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != SessionController.ACTION_USB_PERMISSION) return
@@ -63,6 +67,10 @@ class MainActivity : ComponentActivity() {
         val filter = IntentFilter(SessionController.ACTION_USB_PERMISSION)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(permissionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(permissionReceiver, filter)
+        // an unplug makes the next plug-in a new one (see SessionController.usbEndedByUser)
+        val detachFilter = IntentFilter(UsbManager.ACTION_USB_ACCESSORY_DETACHED)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(detachReceiver, detachFilter, Context.RECEIVER_EXPORTED)
+        else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(detachReceiver, detachFilter)
         logDecoders()
         if (intent?.hasExtra("bench") == true) runBenchmark(intent!!) else handleIntent(intent)
         setContent { PdispTheme { App() } }
@@ -168,6 +176,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         unregisterReceiver(permissionReceiver)
+        unregisterReceiver(detachReceiver)
         super.onDestroy()
     }
 
@@ -207,7 +216,10 @@ class MainActivity : ComponentActivity() {
     /** Started by plugging in (the PC switched this device to accessory mode), or opened by hand while a cable is already in. */
     private fun handleIntent(intent: Intent?) {
         val usb = getSystemService(Context.USB_SERVICE) as UsbManager
-        val acc = (if (intent?.action == UsbManager.ACTION_USB_ACCESSORY_ATTACHED) accessoryFrom(intent) else null) ?: usb.accessoryList?.firstOrNull()
+        val attached = intent?.action == UsbManager.ACTION_USB_ACCESSORY_ATTACHED
+        val acc = (if (attached) accessoryFrom(intent!!) else null) ?: usb.accessoryList?.firstOrNull()
+        // The user ended this session over this cable: the PC switching the device again is not an invitation. Opening the app by hand is.
+        if (attached && session.usbEndedByUser) return
         if (acc != null) session.connectUsb(acc)
     }
 
