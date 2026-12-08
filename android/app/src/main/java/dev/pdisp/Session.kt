@@ -69,6 +69,8 @@ class SessionController(private val activity: Activity, private val store: Store
     private var retryUntilMs = 0L
     /** A PC is connected by cable right now (the PC switched this device to accessory mode). The app never connects over the cable by itself: Connect and Pair are buttons. */
     var usbPresent by mutableStateOf(false); private set
+    /** The USB switch in Settings: off, and the USB card says so and nothing touches the cable. */
+    var usbAllowed by mutableStateOf(true); private set
     private var surface: Surface? = null
     private var pendingAccessory: UsbAccessory? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -120,7 +122,7 @@ class SessionController(private val activity: Activity, private val store: Store
 
     /** Pair with the PC at the other end of the cable (the cable also connects by itself when this device is already paired). */
     fun pairUsb() {
-        val acc = usb.accessoryList?.firstOrNull()
+        val acc = if (store.settings.usb) usb.accessoryList?.firstOrNull() else null
         if (acc == null) fail(Problem("No USB connection", "Plug the cable in and wait for the PC to switch this device, then tap Pair.")) else connectUsb(acc, PURPOSE_PAIR)
     }
 
@@ -176,12 +178,13 @@ class SessionController(private val activity: Activity, private val store: Store
 
     /** Looks at the cable again (after a plug-in, an unplug, or the app coming back to the front). */
     fun refreshUsb() {
-        usbPresent = !usb.accessoryList.isNullOrEmpty()
+        usbAllowed = store.settings.usb
+        usbPresent = usbAllowed && !usb.accessoryList.isNullOrEmpty()
     }
 
     /** The user taps Connect over USB: a session with the paired PC at the other end of the cable. The PC's user is asked to accept. */
     fun connectUsbNow() {
-        val acc = usb.accessoryList?.firstOrNull()
+        val acc = if (store.settings.usb) usb.accessoryList?.firstOrNull() else null
         if (acc == null) fail(Problem("No USB connection", "Plug the cable in and wait for the PC to switch this device, then tap Connect.")) else connectUsb(acc, PURPOSE_CONNECT)
     }
 
@@ -196,6 +199,7 @@ class SessionController(private val activity: Activity, private val store: Store
 
     fun settingsChanged() {
         if (handle != 0L) PdispNative.nativeSetPalmRejection(handle, store.settings.palmRejection, palmSizePx())
+        refreshUsb()
     }
 
     // ---- connecting
@@ -203,7 +207,7 @@ class SessionController(private val activity: Activity, private val store: Store
     private fun connectNow() {
         if (!wantConnected || handle != 0L || surface == null) return
         val t = target ?: return
-        val acc = usb.accessoryList?.firstOrNull()
+        val acc = if (store.settings.usb) usb.accessoryList?.firstOrNull() else null // the USB switch in Settings
         // The PC to try over the network: the one asked for, or, when the way was the cable, the one used last.
         val net = (t as? Target.Host)?.pc ?: store.pcs().filter { it.lastUsed > 0 }.maxByOrNull { it.lastUsed }
         // After a lost link both ways are tried: the other one first (the one that just failed is the likelier to be down), two tries each, so an

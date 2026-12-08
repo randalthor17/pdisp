@@ -124,7 +124,7 @@ fun HomeScreen(
             Column(Modifier.padding(16.dp)) {
                 Text("USB cable", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    c.usbHint ?: if (c.usbPresent) "A PC is connected by cable. Pair this device with it once, then tap Connect: the PC asks its user to accept, every time." else "Plug this device into the PC (pdisp must be running there).",
+                    c.usbHint ?: if (!c.usbAllowed) "USB is switched off in Settings." else if (c.usbPresent) "A PC is connected by cable. Pair this device with it once, then tap Connect: the PC asks its user to accept, every time." else "Plug this device into the PC (pdisp must be running there).",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp),
                 )
                 if (c.usbPresent) Row(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -305,6 +305,9 @@ fun SettingsScreen(c: SessionController, settings: Settings, onChange: (Settings
         SwitchRow("Full brightness", "While the monitor is showing, so it is as bright as the panel gets. Your normal brightness comes back afterwards.", settings.fullBrightness) { onChange(settings.copy(fullBrightness = it)) }
         SwitchRow("Palm rejection", "Ignore large contacts, such as a hand resting on the screen while writing with a pen.", settings.palmRejection) { onChange(settings.copy(palmRejection = it)) }
         SwitchRow("Show statistics", "Frame rate and lost frames in a corner while streaming.", settings.showStats) { onChange(settings.copy(showStats = it)) }
+        HorizontalDivider(Modifier.padding(vertical = 12.dp))
+        SwitchRow("Find PCs on the network", "Lists PCs that announce themselves, so one tap pairs or connects. Off: add a PC by its address.", settings.discovery) { onChange(settings.copy(discovery = it)) }
+        SwitchRow("Use the USB cable", "Pair and connect over a cable. Off: the USB card is hidden and nothing uses the cable.", settings.usb) { onChange(settings.copy(usb = it)) }
         HorizontalDivider(Modifier.padding(vertical = 12.dp))
         Text("Highest refresh rate", style = MaterialTheme.typography.titleMedium)
         Text("What this device offers the PC. The PC chooses from these, and by default stays at 60 Hz whatever you pick here; raise its limit with pdispd -R.",

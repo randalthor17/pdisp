@@ -89,7 +89,7 @@ class MainActivity : ComponentActivity() {
         val view = LocalView.current
 
         // look for PCs on the network only while the list is showing
-        val listing = phase == Phase.Idle && screen == Screen.Home
+        val listing = phase == Phase.Idle && screen == Screen.Home && settings.discovery // the discovery switch (Settings): off, and the app does not browse the network
         DisposableEffect(listing) { if (listing) discovery.start(); onDispose { discovery.stop() } }
 
         // the screen stays on while connected, and the system bars go away while the picture is showing

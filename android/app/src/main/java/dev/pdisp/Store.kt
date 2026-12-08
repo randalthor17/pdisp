@@ -20,6 +20,10 @@ data class Settings(
     /** The video codecs to offer the PC (it uses HEVC when both are on and it has it: smaller pictures). At least one stays on; see Codecs.mask. */
     val hevc: Boolean = true,
     val h264: Boolean = true,
+    /** Look for PCs that announce themselves on the network (and, when PCs can start a connection to this device, announce this device). Off: add a PC by its address. */
+    val discovery: Boolean = true,
+    /** Use the USB cable at all. Off: the USB card is hidden and nothing touches the cable. */
+    val usb: Boolean = true,
 )
 
 /** The saved PCs and settings (SharedPreferences), and the device's pairing files. */
@@ -69,10 +73,12 @@ class Store(private val ctx: Context) {
         get() = Settings(
             prefs.getBoolean("keepScreenOn", true), prefs.getBoolean("fullBrightness", true), prefs.getBoolean("palmRejection", true),
             prefs.getBoolean("showStats", false), prefs.getInt("maxRefreshHz", 0), prefs.getBoolean("codecHevc", true), prefs.getBoolean("codecH264", true),
+            prefs.getBoolean("discovery", true), prefs.getBoolean("usbEnabled", true),
         )
         set(v) {
             prefs.edit().putBoolean("keepScreenOn", v.keepScreenOn).putBoolean("fullBrightness", v.fullBrightness).putBoolean("palmRejection", v.palmRejection)
-                .putBoolean("showStats", v.showStats).putInt("maxRefreshHz", v.maxRefreshHz).putBoolean("codecHevc", v.hevc).putBoolean("codecH264", v.h264).apply()
+                .putBoolean("showStats", v.showStats).putInt("maxRefreshHz", v.maxRefreshHz).putBoolean("codecHevc", v.hevc).putBoolean("codecH264", v.h264)
+                .putBoolean("discovery", v.discovery).putBoolean("usbEnabled", v.usb).apply()
         }
 
     /** Forgets this device's key and every PC it trusted: the next connection pairs again (the PC may also have to forget this device: pdisp keys). */
