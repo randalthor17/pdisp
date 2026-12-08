@@ -183,6 +183,17 @@ static void test_roundtrips(void)
 	struct proto_hello h = sample_hello(), h2;
 	n = proto_hello_encode(&h, b, sizeof b);
 	CHECK(n > 0 && proto_hello_decode(b, (size_t)n, &h2) == 0 && memcmp(&h, &h2, sizeof h) == 0);
+	CHECK(h2.purpose == PROTO_PURPOSE_CONNECT); /* the default: start a session */
+	/* pairing and connecting are asked for apart: the purpose survives the wire, and a value that is neither is
+	 * refused */
+	h.purpose = PROTO_PURPOSE_PAIR;
+	n = proto_hello_encode(&h, b, sizeof b);
+	CHECK(n > 0 && proto_hello_decode(b, (size_t)n, &h2) == 0 && h2.purpose == PROTO_PURPOSE_PAIR);
+	h.purpose = 2;
+	n = proto_hello_encode(&h, b, sizeof b);
+	CHECK(n > 0 && proto_hello_decode(b, (size_t)n, &h2) != 0);
+	h = sample_hello();
+	n = proto_hello_encode(&h, b, sizeof b);
 
 	struct proto_setup s = sample_setup(), s2;
 	n = proto_setup_encode(&s, b, sizeof b);

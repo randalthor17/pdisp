@@ -12,7 +12,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define PROTO_VERSION 2
+#define PROTO_VERSION 3
 #define PROTO_MAX_CTL_PAYLOAD (1u << 20)
 
 #define PROTO_NAME_MAX 64 /* device_name, including the terminating NUL */
@@ -36,6 +36,10 @@ enum proto_ctl_type {
 		0x0005, /* one Noise handshake message (the only frames sent before the channel is encrypted) */
 	PROTO_CTL_PAIRING_REQUIRED =
 		0x0006, /* PC to phone: this phone is not authorised yet; approve it on the PC (compare the codes) */
+	PROTO_CTL_PAIRED = 0x0007, /* PC to phone, after a HELLO with purpose PAIR: the PC's user accepted and the PC
+				      stored this device's key; the connection then ends */
+	PROTO_CTL_CONNECT_PENDING = 0x0008, /* PC to phone, after a HELLO with purpose CONNECT: the PC is asking its
+					       user to accept this connection (SETUP or REJECT follows) */
 	PROTO_CTL_RECONFIGURE = 0x0010,
 	PROTO_CTL_RECONFIGURE_ACK = 0x0011,
 	PROTO_CTL_DISPLAY_CHANGED = 0x0012,
@@ -69,6 +73,13 @@ struct proto_codec_offer {
 	uint32_t max_refresh_mhz;
 };
 
+/* What a HELLO asks for. Pairing (exchanging and remembering keys) and connecting (starting a session with a paired
+ * device) are two steps; the PC's user is asked for each, every time. */
+enum proto_purpose {
+	PROTO_PURPOSE_CONNECT = 0, /* start a session: the key must already be paired */
+	PROTO_PURPOSE_PAIR = 1 /* only pair: no virtual monitor is made, the connection ends when the answer is sent */
+};
+
 struct proto_hello {
 	uint16_t proto_min, proto_max;
 	char device_name[PROTO_NAME_MAX];
@@ -83,6 +94,7 @@ struct proto_hello {
 	uint8_t max_touch_points;
 	uint16_t max_udp_payload;
 	char app_version[PROTO_VERSION_STR_MAX];
+	uint8_t purpose; /* enum proto_purpose */
 };
 
 /* The part of SETUP that RECONFIGURE repeats. */
@@ -110,7 +122,8 @@ struct proto_setup {
 
 struct proto_reject {
 	uint16_t reason; /* 1 no common version, 2 not authorised, 3 busy, 4 unsupported display, 5 pairing denied, 6
-			    pairing timed out */
+			    pairing timed out, 7 not paired (pair first), 8 the PC's user refused the connection, 9 the
+			    PC's user did not answer in time */
 	char text[PROTO_TEXT_MAX];
 };
 

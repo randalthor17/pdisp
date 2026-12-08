@@ -208,6 +208,7 @@ int proto_hello_encode(const struct proto_hello *m, uint8_t *out, size_t cap)
 	w8(&w, m->max_touch_points);
 	w16(&w, m->max_udp_payload);
 	wstr(&w, m->app_version, PROTO_VERSION_STR_MAX);
+	w8(&w, m->purpose);
 	return wfinish(&w);
 }
 
@@ -244,7 +245,10 @@ int proto_hello_decode(const uint8_t *buf, size_t len, struct proto_hello *m)
 	m->max_touch_points = r8(&r);
 	m->max_udp_payload = r16(&r);
 	rstr(&r, m->app_version, PROTO_VERSION_STR_MAX);
+	m->purpose = r8(&r);
 	if (!r.err && m->orientation > 3)
+		r.err = -EINVAL;
+	if (!r.err && m->purpose > PROTO_PURPOSE_PAIR)
 		r.err = -EINVAL;
 	skip_tlvs(&r);
 	return rfinish(&r);
