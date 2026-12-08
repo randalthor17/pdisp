@@ -357,6 +357,19 @@ int proto_reject_decode(const uint8_t *buf, size_t len, struct proto_reject *m)
 	return rfinish(&r);
 }
 
+int proto_close_retry_secs(uint16_t reason)
+{
+	switch (reason) {
+	case PROTO_CLOSE_USER:
+	case PROTO_CLOSE_REPLACED:
+		return 0;
+	case PROTO_CLOSE_GOING_AWAY:
+		return PROTO_GOING_AWAY_RETRY_SECS;
+	default: /* normal, lock, error and anything unknown */
+		return PROTO_RETRY_AS_LOST;
+	}
+}
+
 int proto_close_encode(const struct proto_close *m, uint8_t *out, size_t cap)
 {
 	struct wr w = {out, cap, 0, 0};

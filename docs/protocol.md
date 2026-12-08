@@ -112,9 +112,21 @@ Cursor positions use shape ids (section 3.7).
 
 **PING/PONG**: `u64 token` echoed back. Either side may send them (the phone every second, the PC every 2 s); a side that has seen
 PONGs and then sees none for 6 to 8 s treats the control channel as dead. The UDP path has its own liveness (KEEPALIVE and feedback).
-**CLOSE**: `u16 reason` (0 normal, 1 screen lock, 2 replaced by another phone, 3 error), `string text`. The reason decides what the PC does with
-the virtual monitor (docs/lifecycle.md): 0 and 1 remove it at once; a connection that just disappears, or reason 3, keeps it for a grace
-period (30 s by default) so the same phone can come back to it.
+**CLOSE**: `u16 reason`, `string text`. Either side sends it when it ends the session. The reason tells the other side whether to try again, and
+what the PC does with the virtual monitor (docs/lifecycle.md):
+
+| reason | meaning | PC's monitor | the other side retries? |
+|---|---|---|---|
+| 0 normal | the phone left the foreground (Back, a system screen); it comes back by itself | removed at once | it is the phone that comes back |
+| 1 screen lock | the phone's screen locked | removed at once | the phone reconnects when the screen is back |
+| 2 replaced | another device took the session | removed at once | no |
+| 3 error | the sender hit an error | kept for the grace period | as for a lost link |
+| 4 user | the user ended it on purpose with Disconnect, on either side | removed at once | **no, nobody retries** |
+| 5 going away | the PC is shutting down and may be back (a service restart; the daemon cannot tell a stop from a restart) | removed at once | retries for up to 60 s, then gives up |
+
+A connection that just disappears keeps the monitor for the grace period (30 s by default) so the same phone can come back to it. A receiver applies
+`proto_close_retry_secs(reason)`: 0 for 4 and 2, 60 for 5, and "as for a lost link" for everything else, including a reason it does not know, so a
+newer PC never makes an older app give up or insist (reasons 4 and 5 are new in 0.5; an older daemon sends 0).
 
 ### 2.3 Session establishment
 

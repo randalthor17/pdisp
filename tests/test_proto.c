@@ -198,6 +198,21 @@ static void test_roundtrips(void)
 	snprintf(c.text, sizeof c.text, "screen locked");
 	n = proto_close_encode(&c, b, sizeof b);
 	CHECK(n > 0 && proto_close_decode(b, (size_t)n, &c2) == 0 && memcmp(&c, &c2, sizeof c) == 0);
+	/* every reason, and one from the future, survives the wire; what the receiver does with it is one rule */
+	for (unsigned r = 0; r <= 7; r++) {
+		struct proto_close a = {.reason = (uint16_t)r}, d;
+		snprintf(a.text, sizeof a.text, "reason %u", r);
+		n = proto_close_encode(&a, b, sizeof b);
+		CHECK(n > 0 && proto_close_decode(b, (size_t)n, &d) == 0 && d.reason == r &&
+		      strcmp(d.text, a.text) == 0);
+	}
+	CHECK(proto_close_retry_secs(PROTO_CLOSE_USER) == 0); /* the user ended it: nobody retries */
+	CHECK(proto_close_retry_secs(PROTO_CLOSE_REPLACED) == 0);
+	CHECK(proto_close_retry_secs(PROTO_CLOSE_GOING_AWAY) == PROTO_GOING_AWAY_RETRY_SECS); /* a restart: bounded */
+	CHECK(proto_close_retry_secs(PROTO_CLOSE_NORMAL) == PROTO_RETRY_AS_LOST);
+	CHECK(proto_close_retry_secs(PROTO_CLOSE_LOCK) == PROTO_RETRY_AS_LOST);
+	CHECK(proto_close_retry_secs(PROTO_CLOSE_ERROR) == PROTO_RETRY_AS_LOST);
+	CHECK(proto_close_retry_secs(999) == PROTO_RETRY_AS_LOST); /* unknown: as a lost link */
 
 	uint8_t argb[16 * 16 * 4];
 	for (size_t i = 0; i < sizeof argb; i++)

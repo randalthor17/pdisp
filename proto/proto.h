@@ -121,8 +121,29 @@ struct proto_cursor_shape {
 	const uint8_t *argb; /* width * height * 4 bytes; points into the decoded buffer */
 };
 
+/* Why a side ends a session (CLOSE). The reason tells the other side whether to try again. */
+enum proto_close_reason {
+	PROTO_CLOSE_NORMAL = 0, /* the phone left the foreground (Back, a system screen): it comes back by itself; the
+				   PC removes the monitor */
+	PROTO_CLOSE_LOCK =
+		1, /* the phone's screen locked: it reconnects when the screen is back; the PC removes the monitor */
+	PROTO_CLOSE_REPLACED = 2, /* another device took the session */
+	PROTO_CLOSE_ERROR =
+		3, /* the sender hit an error: the other side keeps the monitor for the grace period and may retry */
+	PROTO_CLOSE_USER = 4, /* the user ended it on purpose (Disconnect on either side): final, nobody retries */
+	PROTO_CLOSE_GOING_AWAY =
+		5 /* the PC is shutting down and may be back (a service restart): retry for a bounded time */
+};
+
+/* How long a device that received a CLOSE from the PC keeps trying to reconnect: 0 not at all, PROTO_RETRY_AS_LOST the
+ * way it retries a lost link (no limit of its own), else seconds. An unknown reason counts as a lost link, so a newer
+ * PC never makes an older app give up or insist. */
+#define PROTO_RETRY_AS_LOST (-1)
+#define PROTO_GOING_AWAY_RETRY_SECS 60
+int proto_close_retry_secs(uint16_t reason);
+
 struct proto_close {
-	uint16_t reason; /* 0 normal, 1 screen lock, 2 replaced by another phone, 3 error */
+	uint16_t reason; /* enum proto_close_reason */
 	char text[PROTO_TEXT_MAX];
 };
 
