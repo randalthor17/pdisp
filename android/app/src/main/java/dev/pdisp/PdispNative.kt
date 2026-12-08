@@ -37,6 +37,8 @@ object PdispNative {
 
     /** Why a finished session ended: 0 we stopped it, 1 the link failed (try again), 2 refused or impossible (do not retry). */
     external fun nativeEndKind(handle: Long): Int
+    /** After the PC closed the session: how many seconds to keep trying (0 not at all, -1 as for a lost link). */
+    external fun nativeRetrySecs(handle: Long): Int
     /** int[11]: stage (STAGE_*), the pairing code, then width, height, fps x 10, decoded, lost frames, IDR requests, touches sent, touches acknowledged, and the brightness the PC asked for (0..100, -1 for none). */
     external fun nativeInfo(handle: Long): IntArray
     external fun nativeStatus(handle: Long): String

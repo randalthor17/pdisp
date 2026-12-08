@@ -59,6 +59,8 @@ class SessionController(private val activity: Activity, private val store: Store
 
     private var handle = 0L
     var wantConnected = false; private set
+    /** After the PC said it was going away (a service restart): when the app stops trying, in ms; 0 while there is no such limit. */
+    private var retryUntilMs = 0L
     private var surface: Surface? = null
     private var pendingAccessory: UsbAccessory? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -89,6 +91,7 @@ class SessionController(private val activity: Activity, private val store: Store
 
     fun connect(pc: Pc) {
         problem = null
+        retryUntilMs = 0
         if (handle != 0L && (target as? Target.Host)?.pc?.host == pc.host) return
         if (handle != 0L) stopSession(0) // an address chosen on purpose wins over a USB session that nobody answers
         ui.removeCallbacks(reconnect)
@@ -138,10 +141,11 @@ class SessionController(private val activity: Activity, private val store: Store
     /** The user ends the connection: no reconnecting, and the PC removes the monitor at once. */
     fun disconnect() {
         wantConnected = false
+        retryUntilMs = 0
         pendingAccessory = null
         usbHint = null
         ui.removeCallbacks(reconnect)
-        stopSession(0)
+        stopSession(PROTO_CLOSE_USER) // on purpose: the PC removes the monitor at once and does not expect us back
         phase = Phase.Idle
         target = null
     }
@@ -219,6 +223,7 @@ class SessionController(private val activity: Activity, private val store: Store
                     if (phase != Phase.Streaming) {
                         (target as? Target.Host)?.let { store.used(it.pc.id) }
                         attempts = 0
+                        retryUntilMs = 0
                     }
                     pairCode = null
                     phase = Phase.Streaming
@@ -233,10 +238,14 @@ class SessionController(private val activity: Activity, private val store: Store
     /** The native session ended by itself: tidy up, and try again if the link failed and the user still wants the connection. */
     private fun sessionEnded(message: String) {
         val kind = PdispNative.nativeEndKind(handle)
+        val retrySecs = PdispNative.nativeRetrySecs(handle) // after a CLOSE from the PC: how long to keep trying
         stopSession(3)
+        val now = System.currentTimeMillis()
+        if (retrySecs > 0 && retryUntilMs == 0L) retryUntilMs = now + retrySecs * 1000L // the PC said it may be back: for a while
+        val gaveUp = retryUntilMs != 0L && now > retryUntilMs
         // "busy" while reconnecting is the PC not having noticed yet that the old link is dead (up to a few seconds): ask again
         val busyAgain = kind == 2 && attempts in 1..7 && message.contains("busy")
-        if (wantConnected && (kind == 1 || busyAgain)) {
+        if (wantConnected && !gaveUp && (kind == 1 || busyAgain)) {
             if (attempts == 0) primaryUsb = target is Target.Usb // the way that just failed
             attempts++
             phase = Phase.Connecting
@@ -245,7 +254,8 @@ class SessionController(private val activity: Activity, private val store: Store
             scheduleReconnect()
         } else { // ended on purpose, refused or impossible: back to the start, saying why
             wantConnected = false
-            problem = explain(message)
+            retryUntilMs = 0
+            problem = if (gaveUp) Problem("The PC did not come back", "It said it was going away and has not answered for a minute. Start it again, then connect.") else explain(message)
             phase = Phase.Idle
             target = null
         }
@@ -343,6 +353,9 @@ class SessionController(private val activity: Activity, private val store: Store
     private fun palmSizePx(): Int = (25f / 25.4f * activity.resources.displayMetrics.densityDpi).toInt()
 
     companion object {
+        /** CLOSE reasons that the app sends (proto/proto.h, enum proto_close_reason). */
+        const val PROTO_CLOSE_USER = 4
+
         const val ACTION_USB_PERMISSION = "dev.pdisp.USB_PERMISSION"
         // the native stages (session.c), and one of our own
         const val STAGE_PAIRING = 4

@@ -67,6 +67,8 @@ struct session {
 	atomic_int close_reason; /* what to tell the PC when we leave: 0 on purpose, 1 the screen locked, 3 error */
 	atomic_int end_kind;	 /* why the session ended: 0 we stopped it, 1 the link failed (try again), 2 refused or
 				    impossible (do not retry) */
+	atomic_int retry_secs;	 /* after the PC closed the session: how long to keep trying (proto_close_retry_secs: 0
+				    not at all, -1 as for a lost link) */
 	atomic_int stage;	 /* what the connection is doing, for the UI: STAGE_* */
 	atomic_uint pair_code;	 /* the pairing code to compare, while stage is STAGE_PAIRING */
 	atomic_uint stream_mhz;	 /* the refresh rate of the stream being decoded (0 before the PC has set one up); the
@@ -1151,8 +1153,19 @@ static void *run(void *arg)
 					set_status(s, "the PC closed the connection");
 					goto out;
 				}
-				if (type == PROTO_CTL_CLOSE) {
-					set_status(s, "the PC ended the session");
+				if (type ==
+				    PROTO_CTL_CLOSE) { /* the PC says why: the reason decides whether to try again */
+					struct proto_close cl;
+					int secs = proto_close_decode(payload, plen, &cl) == 0
+							   ? proto_close_retry_secs(cl.reason)
+							   : PROTO_RETRY_AS_LOST;
+					atomic_store(&s->retry_secs, secs);
+					if (secs == 0) {
+						set_status(s, "the PC ended the session");
+						atomic_store(&s->end_kind, 2); /* on purpose: do not retry */
+					} else {
+						set_status(s, "the PC went away");
+					}
 					goto out;
 				}
 				if (type == PROTO_CTL_PING)
@@ -1390,6 +1403,7 @@ static jlong start_common(JNIEnv *env, jstring host, jint port, jint usb_fd, job
 	pthread_cond_init(&s->fq_cv, NULL);
 	pthread_mutex_init(&s->in_mu, NULL);
 	atomic_store(&s->end_kind, 1);
+	atomic_store(&s->retry_secs, PROTO_RETRY_AS_LOST);
 	input_tx_init(&s->in_tx);
 	palm_init(&s->palm, &(struct palm_config){.enabled = 1});
 	s->device_caps = (unsigned)caps;
@@ -1481,6 +1495,15 @@ JNIEXPORT jint JNICALL Java_dev_pdisp_PdispNative_nativeEndKind(JNIEnv *env, jcl
 	(void)cls;
 	struct session *s = (struct session *)(intptr_t)handle;
 	return s ? atomic_load(&s->end_kind) : 0;
+}
+
+/* After the PC closed the session: how many seconds to keep trying (0 not at all, -1 as for a lost link). */
+JNIEXPORT jint JNICALL Java_dev_pdisp_PdispNative_nativeRetrySecs(JNIEnv *env, jclass cls, jlong handle)
+{
+	(void)env;
+	(void)cls;
+	struct session *s = (struct session *)(intptr_t)handle;
+	return s ? atomic_load(&s->retry_secs) : PROTO_RETRY_AS_LOST;
 }
 
 /* Stops the session and tells the PC why: reason 0 on purpose, 1 the screen locked, 3 error. */
