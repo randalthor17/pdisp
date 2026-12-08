@@ -46,6 +46,10 @@ class SessionController(private val activity: Activity, private val store: Store
     var stats by mutableStateOf<Stats?>(null); private set
     /** The screen brightness the PC asked for (0..100, for instance from a DDC/CI slider), or -1 if it never did. */
     var pcBrightness by mutableStateOf(-1); private set
+    /** Something that went well and is worth saying (a pairing that succeeded), shown until dismissed. */
+    var notice by mutableStateOf<String?>(null)
+    /** Changes whenever the saved PCs' paired flags change, so the list is read again. */
+    var pairedVersion by mutableStateOf(0); private set
     var problem by mutableStateOf<Problem?>(null)
     var attempts by mutableStateOf(0); private set
     /** True when a connecting stage has lasted more than a few seconds: the screen then says what usually causes it. */
@@ -59,6 +63,8 @@ class SessionController(private val activity: Activity, private val store: Store
 
     private var handle = 0L
     var wantConnected = false; private set
+    /** What the next session asks for: PURPOSE_CONNECT (a session with a paired PC) or PURPOSE_PAIR (only the one-time trust step). */
+    private var purpose = PURPOSE_CONNECT
     /** After the PC said it was going away (a service restart): when the app stops trying, in ms; 0 while there is no such limit. */
     private var retryUntilMs = 0L
     /** The user chose Disconnect over the cable: an attach intent that arrives while the same cable is still in (the PC switching the device again)
@@ -92,9 +98,17 @@ class SessionController(private val activity: Activity, private val store: Store
 
     // ---- what the user asks for
 
-    fun connect(pc: Pc) {
+    /** Connect to a paired PC: the PC's user is asked to accept, every time. */
+    fun connect(pc: Pc) = start(pc, PURPOSE_CONNECT)
+
+    /** The one-time trust step with a PC: the PC's user approves, comparing the code; no session follows. */
+    fun pair(pc: Pc) = start(pc, PURPOSE_PAIR)
+
+    private fun start(pc: Pc, wanted: Int) {
         problem = null
+        notice = null
         retryUntilMs = 0
+        purpose = wanted
         if (handle != 0L && (target as? Target.Host)?.pc?.host == pc.host) return
         if (handle != 0L) stopSession(0) // an address chosen on purpose wins over a USB session that nobody answers
         ui.removeCallbacks(reconnect)
@@ -105,9 +119,17 @@ class SessionController(private val activity: Activity, private val store: Store
         startHostSession(pc.host)
     }
 
-    fun connectUsb(acc: UsbAccessory) {
+    /** Pair with the PC at the other end of the cable (the cable also connects by itself when this device is already paired). */
+    fun pairUsb() {
+        val acc = usb.accessoryList?.firstOrNull()
+        if (acc == null) fail(Problem("No USB connection", "Plug the cable in and wait for the PC to switch this device, then tap Pair.")) else connectUsb(acc, PURPOSE_PAIR)
+    }
+
+    fun connectUsb(acc: UsbAccessory, wanted: Int = PURPOSE_CONNECT) {
         problem = null
+        notice = null
         usbEndedByUser = false
+        purpose = wanted
         wantConnected = true
         if (handle != 0L) {
             if (target !is Target.Host) return // a session over the cable is already running
@@ -132,7 +154,7 @@ class SessionController(private val activity: Activity, private val store: Store
         usbHint = null
         handle = PdispNative.nativeStartUsb(
             pfd.detachFd(), surface!!, d.width, d.height, activity.resources.displayMetrics.densityDpi, d.rates, Build.MODEL,
-            activity.filesDir.absolutePath, deviceCaps(), Codecs.mask(store.settings),
+            activity.filesDir.absolutePath, deviceCaps(), Codecs.mask(store.settings), purpose,
         )
         sessionStarted()
     }
@@ -200,7 +222,7 @@ class SessionController(private val activity: Activity, private val store: Store
         phase = Phase.Connecting
         handle = PdispNative.nativeStart(
             host, port, s, d.width, d.height, activity.resources.displayMetrics.densityDpi, d.rates, Build.MODEL,
-            activity.filesDir.absolutePath, deviceCaps(), Codecs.mask(store.settings),
+            activity.filesDir.absolutePath, deviceCaps(), Codecs.mask(store.settings), purpose,
         )
         sessionStarted()
     }
@@ -231,7 +253,7 @@ class SessionController(private val activity: Activity, private val store: Store
                 STAGE_PAIRING -> { pairCode = "%06d".format(info[1]); phase = Phase.Pairing }
                 STAGE_STREAMING -> {
                     if (phase != Phase.Streaming) {
-                        (target as? Target.Host)?.let { store.used(it.pc.id) }
+                        (target as? Target.Host)?.let { store.used(it.pc.id); store.markPaired(it.pc.id, true); pairedVersion++ }
                         attempts = 0
                         retryUntilMs = 0
                     }
@@ -253,6 +275,27 @@ class SessionController(private val activity: Activity, private val store: Store
         val now = System.currentTimeMillis()
         if (retrySecs > 0 && retryUntilMs == 0L) retryUntilMs = now + retrySecs * 1000L // the PC said it may be back: for a while
         val gaveUp = retryUntilMs != 0L && now > retryUntilMs
+        if (kind == 3) { // the pairing step succeeded: no session was meant
+            val pc = (target as? Target.Host)?.pc
+            pc?.let { store.markPaired(it.id, true) }
+            pairedVersion++
+            notice = if (pc != null) "Paired with ${pc.name}. Tap Connect to start." else "Paired. Plug the cable in again, or wait for the PC to switch this device, and it connects."
+            wantConnected = false
+            retryUntilMs = 0
+            phase = Phase.Idle
+            target = null
+            return
+        }
+        if (kind == 4) { // this device and the PC are not paired (or the PC forgot this device): pair first
+            (target as? Target.Host)?.let { store.markPaired(it.pc.id, false) }
+            pairedVersion++
+            wantConnected = false
+            retryUntilMs = 0
+            problem = Problem("This PC is not paired", if (target is Target.Usb) "Tap Pair on the USB card. The PC's user then accepts, and the code on both screens must be the same." else "Tap Pair on the PC. The PC's user then accepts, and the code on both screens must be the same.")
+            phase = Phase.Idle
+            target = null
+            return
+        }
         // "busy" while reconnecting is the PC not having noticed yet that the old link is dead (up to a few seconds): ask again
         val busyAgain = kind == 2 && attempts in 1..7 && message.contains("busy")
         if (wantConnected && !gaveUp && (kind == 1 || busyAgain)) {
@@ -370,6 +413,9 @@ class SessionController(private val activity: Activity, private val store: Store
         // the native stages (session.c), and one of our own
         const val STAGE_PAIRING = 4
         const val STAGE_STREAMING = 6
+        const val STAGE_ACCEPT = 7 // waiting for the PC's user to accept the connection
+        const val PURPOSE_CONNECT = 0
+        const val PURPOSE_PAIR = 1
         const val STAGE_RECONNECTING = 10
     }
 }
@@ -385,8 +431,10 @@ fun explain(text: String): Problem {
         "connection refused" in t -> Problem("The PC is not listening", "Start the pdisp service on the PC (systemctl --user start pdispd).")
         "handshake failed" in t -> Problem("The PC did not answer", "Over USB the daemon must run with the USB option (pdispd -u); over Wi-Fi check the address.")
         "does not use the secure protocol" in t -> Problem("The PC runs an older pdisp", "Update pdispd on the PC.")
-        "refused" in t && "pairing was denied" in t -> Problem("Pairing was denied on the PC", "Connect again and choose Allow on the PC when it asks.")
-        "pairing timed out" in t -> Problem("Nobody approved the pairing", "Connect again and answer the notification on the PC within 90 seconds.")
+        "refused" in t && "pairing was denied" in t -> Problem("Pairing was denied on the PC", "Pair again and choose Pair on the PC when it asks.")
+        "pairing timed out" in t -> Problem("Nobody approved the pairing", "Pair again and answer the dialog on the PC within 90 seconds.")
+        "connection was refused on the pc" in t -> Problem("The connection was refused on the PC", "Connect again and choose Connect on the PC when it asks.")
+        "did not answer in time" in t -> Problem("Nobody accepted the connection", "Connect again and answer the dialog on the PC within 30 seconds.")
         "no video codec in common" in t -> Problem("No video codec in common", "Turn on the other codec in this app's Settings, or allow it on the PC: pdisp set codecs hevc,h264.")
         "the pc refused" in t -> Problem(text.replaceFirstChar { it.uppercase() }, null)
         "cannot decode" in t -> Problem("This device cannot decode the stream", "It needs a hardware HEVC or H.264 decoder.")

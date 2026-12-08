@@ -81,6 +81,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun App() {
         var pcs by remember { mutableStateOf(store.pcs()) }
+        LaunchedEffect(session.pairedVersion) { pcs = store.pcs() } // a pairing succeeded or went stale: read the paired flags again
         var settings by remember { mutableStateOf(store.settings) }
         var screen by remember { mutableStateOf(Screen.Home) }
         var menu by remember { mutableStateOf(false) }
@@ -139,11 +140,12 @@ class MainActivity : ComponentActivity() {
                     Screen.Home -> HomeScreen(
                         session, pcs,
                         onConnect = { session.connect(it) },
-                        onAdd = { host, name -> val pc = store.upsert(host, name); pcs = store.pcs(); session.connect(pc) },
+                        onPair = { session.pair(it) },
+                        onAdd = { host, name -> val pc = store.upsert(host, name); pcs = store.pcs(); session.pair(pc) }, // a PC just added is not paired yet
                         onRename = { pc, n -> store.rename(pc.id, n); pcs = store.pcs() },
                         onForget = { pc -> store.remove(pc.id); pcs = store.pcs() },
                         onSettings = { screen = Screen.Settings },
-                        found = discovery.found, onFound = { f -> val pc = store.upsert(f.address, f.name); pcs = store.pcs(); session.connect(pc) },
+                        found = discovery.found, onFound = { f -> val pc = store.upsert(f.address, f.name); pcs = store.pcs(); session.pair(pc) },
                     )
                     Screen.Settings -> SettingsScreen(
                         session, settings,

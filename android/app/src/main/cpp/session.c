@@ -66,7 +66,8 @@ struct session {
 	atomic_bool stop, finished;
 	atomic_int close_reason; /* what to tell the PC when we leave: 0 on purpose, 1 the screen locked, 3 error */
 	atomic_int end_kind;	 /* why the session ended: 0 we stopped it, 1 the link failed (try again), 2 refused or
-				    impossible (do not retry) */
+				    impossible (do not retry), 3 paired, 4 not paired (pair first) */
+	int purpose;		 /* PROTO_PURPOSE_CONNECT or PROTO_PURPOSE_PAIR */
 	atomic_int retry_secs;	 /* after the PC closed the session: how long to keep trying (proto_close_retry_secs: 0
 				    not at all, -1 as for a lost link) */
 	atomic_int stage;	 /* what the connection is doing, for the UI: STAGE_* */
@@ -326,7 +327,16 @@ static void report_feeder(struct session *s)
 	s->feed_max_us = 0;
 }
 
-enum { STAGE_CONNECTING, STAGE_USB_WAIT, STAGE_SECURING, STAGE_MONITOR, STAGE_PAIRING, STAGE_VIDEO, STAGE_STREAMING };
+enum {
+	STAGE_CONNECTING,
+	STAGE_USB_WAIT,
+	STAGE_SECURING,
+	STAGE_MONITOR,
+	STAGE_PAIRING,
+	STAGE_VIDEO,
+	STAGE_STREAMING,
+	STAGE_ACCEPT /* waiting for the PC's user to accept this connection */
+};
 
 static void set_status(struct session *s, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static void set_status(struct session *s, const char *fmt, ...)
@@ -835,6 +845,7 @@ static int send_hello(struct session *s, struct net_ctl *ctl, uint16_t type)
 	h.proto_min = h.proto_max = PROTO_VERSION;
 	snprintf(h.device_name, sizeof h.device_name, "%s", s->name);
 	h.device_caps = s->device_caps;
+	h.purpose = (uint8_t)s->purpose;
 	h.native_width = (uint16_t)s->width;
 	h.native_height = (uint16_t)s->height;
 	h.orientation = s->height > s->width ? 1 : 0;
@@ -957,6 +968,13 @@ static void *run(void *arg)
 		LOGI("PC '%s' key %s%s, code %06u", pc.name, fp, new_pc ? " (not paired before)" : "", pc.sas);
 	}
 
+	if (s->purpose == PROTO_PURPOSE_CONNECT &&
+	    new_pc) { /* no trust on first use: a session needs a pairing first */
+		set_status(s, "this PC is not paired: pair it first");
+		atomic_store(&s->end_kind, 4);
+		goto out;
+	}
+
 	uint16_t type;
 	const uint8_t *payload;
 	size_t plen;
@@ -984,13 +1002,44 @@ static void *run(void *arg)
 		if (atomic_load(&s->stop))
 			goto out;
 	}
+	if (r == 1 && type == PROTO_CTL_CONNECT_PENDING) { /* the PC asks its user to accept this connection */
+		atomic_store(&s->stage, STAGE_ACCEPT);
+		set_status(s, "Waiting for the PC's user to accept this connection");
+		for (int i = 0;
+		     i < 250 && !atomic_load(&s->stop) && (r = net_ctl_recv(&ctl, &type, &payload, &plen, 200)) == 0;
+		     i++) {
+		}
+		if (atomic_load(&s->stop))
+			goto out;
+	}
+	if (r == 1 &&
+	    type == PROTO_CTL_PAIRED) { /* the pairing step is done: the PC stored our key, and we store its key */
+		if (s->purpose == PROTO_PURPOSE_PAIR) {
+			keystore_add(pcs_path, pc.pub, pc.name);
+			set_status(s, "paired with %s", pc.name);
+			atomic_store(&s->end_kind, 3);
+		} else {
+			set_status(s, "unexpected answer from the PC");
+		}
+		goto out;
+	}
 	if (r != 1) {
 		set_status(s, r == 0 ? "the PC did not answer in time" : "the PC closed the connection");
 		goto out;
 	}
 	if (type == PROTO_CTL_REJECT) {
 		struct proto_reject rj;
-		if (proto_reject_decode(payload, plen, &rj) == 0)
+		bool decoded = proto_reject_decode(payload, plen, &rj) == 0;
+		if (decoded &&
+		    rj.reason == 7) { /* the PC does not know us (it forgot this device): our pairing is stale */
+			char fp[IDENTITY_FINGERPRINT_LEN];
+			identity_fingerprint(pc.pub, fp);
+			keystore_remove(pcs_path, fp);
+			set_status(s, "the PC does not know this device: pair it first");
+			atomic_store(&s->end_kind, 4);
+			goto out;
+		}
+		if (decoded)
 			set_status(s, "the PC refused: %s", rj.text);
 		else
 			set_status(s, "the PC refused the connection");
@@ -1002,8 +1051,6 @@ static void *run(void *arg)
 		set_status(s, "bad SETUP from the PC");
 		goto out;
 	}
-	if (new_pc)
-		keystore_add(pcs_path, pc.pub, pc.name); /* the PC let us in: remember it */
 	if (su.params.codec >= 32 || !(s->codecs & (1u << su.params.codec))) {
 		set_status(s, "the PC chose a video codec this device did not offer");
 		atomic_store(&s->end_kind, 2);
@@ -1388,12 +1435,14 @@ out:
 }
 
 static jlong start_common(JNIEnv *env, jstring host, jint port, jint usb_fd, jobject surface, jint width, jint height,
-			  jint dpi, jintArray rates, jstring name, jstring identity_dir, jint caps, jint codecs)
+			  jint dpi, jintArray rates, jstring name, jstring identity_dir, jint caps, jint codecs,
+			  jint purpose)
 {
 	struct session *s = calloc(1, sizeof *s);
 	if (!s)
 		return 0;
 	s->usb_fd = usb_fd;
+	s->purpose = purpose == PROTO_PURPOSE_PAIR ? PROTO_PURPOSE_PAIR : PROTO_PURPOSE_CONNECT;
 	atomic_store(&s->brightness, -1);
 	s->ctl_fd = -1;
 	pthread_mutex_init(&s->ctl_mu, NULL);
@@ -1448,24 +1497,27 @@ static jlong start_common(JNIEnv *env, jstring host, jint port, jint usb_fd, job
 JNIEXPORT jlong JNICALL Java_dev_pdisp_PdispNative_nativeStart(JNIEnv *env, jclass cls, jstring host, jint port,
 							       jobject surface, jint width, jint height, jint dpi,
 							       jintArray rates, jstring name, jstring identity_dir,
-							       jint caps, jint codecs)
+							       jint caps, jint codecs, jint purpose)
 {
 	(void)cls;
-	return start_common(env, host, port, -1, surface, width, height, dpi, rates, name, identity_dir, caps, codecs);
+	return start_common(env, host, port, -1, surface, width, height, dpi, rates, name, identity_dir, caps, codecs,
+			    purpose);
 }
 
 /* `fd` is the descriptor of the open USB accessory; ownership passes to the native side. */
 JNIEXPORT jlong JNICALL Java_dev_pdisp_PdispNative_nativeStartUsb(JNIEnv *env, jclass cls, jint fd, jobject surface,
 								  jint width, jint height, jint dpi, jintArray rates,
 								  jstring name, jstring identity_dir, jint caps,
-								  jint codecs)
+								  jint codecs, jint purpose)
 {
 	(void)cls;
-	return start_common(env, NULL, 0, fd, surface, width, height, dpi, rates, name, identity_dir, caps, codecs);
+	return start_common(env, NULL, 0, fd, surface, width, height, dpi, rates, name, identity_dir, caps, codecs,
+			    purpose);
 }
 
 /* Why the session ended on its own: 0 we stopped it, 1 the link failed (the app should try again), 2 it was refused or
- * cannot work (it should not). */
+ * cannot work (it should not), 3 the pairing step succeeded (no session was meant), 4 this PC and this device are not
+ * paired (pair first). */
 /* The connection stage, the pairing code and the live numbers (see struct session): int[12] = stage, pair code,
  * info[0..7], then the brightness the PC asked for (-1: none), then the stream's refresh rate in millihertz (0: not set
  * up yet). */

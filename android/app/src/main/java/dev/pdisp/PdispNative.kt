@@ -9,13 +9,13 @@ object PdispNative {
 
     external fun nativeStart(
         host: String, port: Int, surface: Surface,
-        width: Int, height: Int, dpi: Int, refreshMhz: IntArray, name: String, identityDir: String, caps: Int, codecs: Int,
+        width: Int, height: Int, dpi: Int, refreshMhz: IntArray, name: String, identityDir: String, caps: Int, codecs: Int, purpose: Int,
     ): Long
 
     /** Same session over a USB accessory file descriptor (ownership passes to the native side). */
     external fun nativeStartUsb(
         fd: Int, surface: Surface,
-        width: Int, height: Int, dpi: Int, refreshMhz: IntArray, name: String, identityDir: String, caps: Int, codecs: Int,
+        width: Int, height: Int, dpi: Int, refreshMhz: IntArray, name: String, identityDir: String, caps: Int, codecs: Int, purpose: Int,
     ): Long
 
     /** The display size changed (rotation): the session reports it to the PC. */
