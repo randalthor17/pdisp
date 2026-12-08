@@ -73,9 +73,11 @@ struct config {
 	bool no_mdns;		  /* do not announce this PC on the local network */
 	const char *touch_hook;	  /* a command run when the touchscreen exists, to bind it to the virtual output
 				     (docs/touch.md) */
-	unsigned grace_secs; /* after a lost link, keep the virtual output this long for the phone to come back (0 =
-				tear it down at once) */
-	bool once;	     /* serve one session and exit instead of waiting for the next device */
+	unsigned grace_secs;  /* after a lost link, keep the virtual output this long for the phone to come back (0 =
+				 tear it down at once) */
+	unsigned max_devices; /* -D N: serve up to N devices at once, each in a thread of its own; 0 = the classic loop,
+				 one device at a time */
+	bool once;	      /* serve one session and exit instead of waiting for the next device */
 	bool usb;	  /* look for a USB cable (accessory mode); without -W this replaces listening on the network */
 	bool also_net;	  /* -W: with -u, listen on the network as well */
 	unsigned usb_vid; /* only consider this USB vendor (0 = any) */
@@ -197,9 +199,16 @@ struct pdispd {
 	char ks_path[1100];
 	char conf_path[1100]; /* the settings file a client can change; read at start */
 
-	struct pdispd *root;	 /* the daemon's shared part (itself, until sessions run in threads of their own): the
-				    control state, the switches, the PC-started request */
-	pthread_mutex_t cs_mu;	 /* guards cs, which every session fills in */
+	struct pdispd *root;   /* the daemon's shared part (itself, until sessions run in threads of their own): the
+				  control state, the switches, the PC-started request */
+	pthread_mutex_t cs_mu; /* guards cs, which every session fills in */
+	/* the sessions that run in threads (pdispd_multi.c); the root keeps the list */
+	pthread_mutex_t reg_mu;
+	struct pdispd *reg[CTL_MAX_SESSIONS];
+	atomic_int usb_sessions; /* sessions that arrived over the cable: the cable is looked for again when it is 0 */
+	atomic_int in_grace;	 /* (a session) its device was lost and its monitor waits for it */
+	atomic_int abandon;	 /* (a session) give up waiting for the lost device, the slot is needed */
+	struct conn_box *mb;	 /* (a session) where the main thread hands a returning device's connection */
 	int slot;		 /* the entry of cs.sess this session fills in (0 while the daemon serves one device) */
 	struct ctl_state cs;	 /* the state a GUI shows, kept up to date by the streaming loop */
 	atomic_int discovery_on; /* announce this PC on the network (mDNS); a client can switch it at run time */
@@ -256,6 +265,17 @@ struct conn {
 	bool consented;	 /* the PC's user started this connection: serve() does not ask them again */
 	struct proto_hello hello;
 };
+
+/* a connection handed to a session that waits for its device to come back */
+struct conn_box {
+	pthread_mutex_t mu;
+	bool full, usb;
+	struct conn c;
+};
+
+/* ---- pdispd_multi.c: sessions in threads */
+int run_multi(struct pdispd *x, double run_secs);
+void multi_each(struct pdispd *root, void (*fn)(struct pdispd *s, void *arg), void *arg);
 
 /* ---- pdispd_settings.c: the settings file and the "set" command */
 void conf_load(struct pdispd *x);

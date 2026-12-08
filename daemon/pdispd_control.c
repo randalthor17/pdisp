@@ -12,8 +12,8 @@ void ctl_publish(struct pdispd *x)
 	cs->usb = x->C.usb && atomic_load(&r->usb_on);
 	cs->usb_enabled = cs->usb;
 	cs->usb_capable = x->C.usb;
-	cs->discovery = x->lfd >= 0 && !x->C.no_mdns && atomic_load(&r->discovery_on);
-	cs->net = x->lfd >= 0;
+	cs->discovery = x->root->lfd >= 0 && !x->C.no_mdns && atomic_load(&r->discovery_on);
+	cs->net = x->root->lfd >= 0;
 	cs->port = x->C.port;
 	me->monitor = x->D.vd != NULL;
 	me->used = me->monitor || me->session;
@@ -95,10 +95,17 @@ void ctl_session_end(struct pdispd *x)
 	ctl_publish(x);
 }
 
+static void ask_disconnect(struct pdispd *s, void *arg)
+{
+	(void)arg;
+	atomic_store(&s->disconnect_req, 1);
+}
+
 void op_disconnect(void *user)
 {
 	struct pdispd *x = user;
 	atomic_store(&x->disconnect_req, 1);
+	multi_each(x->root, ask_disconnect, NULL);
 }
 
 static void op_visit(const struct keystore_entry *e, void *user)
@@ -122,21 +129,33 @@ int op_devices(void *user, struct jw *w)
 	return 0;
 }
 
+struct forget_arg {
+	const char *prefix;
+};
+
+static void forget_if_connected(struct pdispd *s, void *arg)
+{
+	const struct forget_arg *fa = arg;
+	if (!s->have_dev_pub || !s->root->cs.sess[s->slot].session) /* the device that is connected right now */
+		return;
+	char fp[IDENTITY_FINGERPRINT_LEN];
+	identity_fingerprint(s->dev_pub, fp);
+	if (!strncasecmp(fp, fa->prefix, strlen(fa->prefix))) { /* tell it, and end its session */
+		atomic_store(&s->forget_notify, 1);
+		atomic_store(&s->disconnect_req, 1);
+	}
+}
+
 int op_remove_device(void *user, const char *prefix)
 {
 	struct pdispd *x = user;
 	if (strlen(prefix) < 4 || !x->ks_path[0])
 		return -EINVAL;
 	int n = keystore_remove(x->ks_path, prefix);
-	if (n > 0 && x->have_dev_pub &&
-	    x->root->cs.sess[x->slot]
-		    .session) { /* the device that is connected right now: tell it, and end its session */
-		char fp[IDENTITY_FINGERPRINT_LEN];
-		identity_fingerprint(x->dev_pub, fp);
-		if (!strncasecmp(fp, prefix, strlen(prefix))) {
-			atomic_store(&x->forget_notify, 1);
-			atomic_store(&x->disconnect_req, 1);
-		}
+	if (n > 0) {
+		struct forget_arg fa = {prefix};
+		forget_if_connected(x, &fa);
+		multi_each(x->root, forget_if_connected, &fa);
 	}
 	return n;
 }

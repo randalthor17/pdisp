@@ -36,6 +36,7 @@ static void pdispd_init(struct pdispd *x)
 			       .codecs = CODEC_SET_ALL,
 			       .coded_percent = 100};
 	pthread_mutex_init(&x->root->initiate_mu, NULL);
+	pthread_mutex_init(&x->root->reg_mu, NULL);
 	atomic_store(&x->root->discovery_on, 1);
 	atomic_store(&x->root->usb_on, 1);
 	x->brightness = -1;
@@ -48,6 +49,7 @@ static void usage(const char *argv0)
 	fprintf(stderr,
 		"usage: %s [options]\n"
 		"  -p PORT     TCP and UDP port (default 47110)\n"
+		"  -D N        serve up to N devices at once, each in a thread of its own (default: one at a time)\n"
 		"  -n NAME     monitor name, up to 13 characters (default pdisp)\n"
 		"  -t TEXT     serial text, up to 13 characters (default PDISP0001)\n"
 		"  -N SERIAL   binary EDID serial (default 1)\n"
@@ -118,7 +120,7 @@ int main(int argc, char **argv)
 		x->C.refine_start_qp = (e = getenv("PDISP_REFINE_QP0")) ? (unsigned)atoi(e) : 22;
 		x->C.refine_rate_percent = (e = getenv("PDISP_REFINE_RATE_PCT")) ? (unsigned)atoi(e) : 50;
 	}
-	while ((opt = getopt(argc, argv, "p:n:t:N:m:R:b:B:r:c:s:d:S:g:uWV:K:P:Q:A:H:F:C:TMIho")) != -1) {
+	while ((opt = getopt(argc, argv, "p:n:t:N:m:R:b:B:r:c:s:d:S:g:uWV:K:P:Q:A:H:F:C:D:TMIho")) != -1) {
 		switch (opt) {
 		case 'p':
 			x->C.port = (unsigned)atoi(optarg);
@@ -237,6 +239,13 @@ int main(int argc, char **argv)
 			break;
 		case 'o':
 			x->C.once = true;
+			break;
+		case 'D':
+			x->C.max_devices = (unsigned)atoi(optarg);
+			if (x->C.max_devices < 1 || x->C.max_devices > CTL_MAX_SESSIONS) {
+				fprintf(stderr, "-D takes 1 to %d\n", CTL_MAX_SESSIONS);
+				return 2;
+			}
 			break;
 		case 'g':
 			x->C.grace_secs = (unsigned)atoi(optarg);

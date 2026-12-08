@@ -326,6 +326,9 @@ int acquire_peer(struct pdispd *x, struct conn *c, uint64_t deadline_us)
 				if (x->lfd < 0)
 					poll(NULL, 0,
 					     200); /* a cable is all this daemon serves: nothing else to wait on */
+			} else if (x->C.usb && atomic_load(&x->root->usb_sessions)) {
+				if (x->lfd < 0)
+					poll(NULL, 0, 200); /* the one cable is in use: nothing to look for */
 			} else if (x->C.usb) {
 				if (!strcmp(x->root->cs.usb_state, "off"))
 					ctl_set_usb_state(x, "waiting"); /* just switched on */
@@ -1210,6 +1213,17 @@ int run_session(struct pdispd *x, double run_secs)
 		ctl_set_usb_state(x, "waiting");
 	}
 
+	if (x->C.max_devices) {
+		int rc = run_multi(x, run_secs);
+		mdns_stop(x->root->mdns);
+		x->root->mdns = NULL;
+		mdns_browse_stop(x->root->browser);
+		x->root->browser = NULL;
+		control_stop();
+		if (x->lfd >= 0)
+			close(x->lfd);
+		return rc;
+	}
 	bool single = x->C.once || run_secs > 0; /* -o and -S serve one session and exit */
 	uint64_t grace_deadline = 0;		 /* while the monitor waits for a lost phone: when it gives up */
 	int exit_code = 0;
