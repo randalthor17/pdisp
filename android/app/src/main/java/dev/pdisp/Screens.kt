@@ -214,7 +214,7 @@ private fun AddPcDialog(onDismiss: () -> Unit, onAdd: (String, String) -> Unit) 
                 )
             }
         },
-        confirmButton = { TextButton(onClick = go, enabled = host.isNotBlank()) { Text("Connect") } },
+        confirmButton = { TextButton(onClick = go, enabled = host.isNotBlank()) { Text("Pair") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

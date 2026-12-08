@@ -30,7 +30,7 @@ rotation through `tests/m5_rotate_check.sh` (62 fps afterwards), touch reaching 
 - Discovery of PCs is automatic (mDNS, `docs/discovery.md`). Not covered there: IPv6, and Android 17's local-network permission.
 - While streaming there is no way to open the menu except Back (a gesture-navigation back swipe works too); a three-finger gesture or an edge handle was not added
   because the PC's own gestures use touches.
-- On a tablet with a floating keyboard the keyboard can cover the Add dialog's Connect button; the keyboard's own Go key still works.
+- On a tablet with a floating keyboard the keyboard can cover the Add dialog's Pair button; the keyboard's own Go key still works.
 
 ## APKs from GitHub Actions, and signing
 `.github/workflows/android.yml` builds `assembleRelease` on every push to `master` that touches the app, on pull requests, on a `v*` tag, and by hand
