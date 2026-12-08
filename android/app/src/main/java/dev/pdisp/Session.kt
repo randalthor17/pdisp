@@ -67,9 +67,8 @@ class SessionController(private val activity: Activity, private val store: Store
     private var purpose = PURPOSE_CONNECT
     /** After the PC said it was going away (a service restart): when the app stops trying, in ms; 0 while there is no such limit. */
     private var retryUntilMs = 0L
-    /** The user chose Disconnect over the cable: an attach intent that arrives while the same cable is still in (the PC switching the device again)
-     *  is not an invitation. Cleared by an unplug, or by the user connecting by hand. */
-    var usbEndedByUser = false; private set
+    /** A PC is connected by cable right now (the PC switched this device to accessory mode). The app never connects over the cable by itself: Connect and Pair are buttons. */
+    var usbPresent by mutableStateOf(false); private set
     private var surface: Surface? = null
     private var pendingAccessory: UsbAccessory? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -128,7 +127,6 @@ class SessionController(private val activity: Activity, private val store: Store
     fun connectUsb(acc: UsbAccessory, wanted: Int = PURPOSE_CONNECT) {
         problem = null
         notice = null
-        usbEndedByUser = false
         purpose = wanted
         wantConnected = true
         if (handle != 0L) {
@@ -166,7 +164,6 @@ class SessionController(private val activity: Activity, private val store: Store
 
     /** The user ends the connection: no reconnecting, and the PC removes the monitor at once. */
     fun disconnect() {
-        if (target is Target.Usb) usbEndedByUser = true
         wantConnected = false
         retryUntilMs = 0
         pendingAccessory = null
@@ -177,10 +174,18 @@ class SessionController(private val activity: Activity, private val store: Store
         target = null
     }
 
-    /** The cable was unplugged: the next plug-in is a new one. */
-    fun accessoryDetached() {
-        usbEndedByUser = false
+    /** Looks at the cable again (after a plug-in, an unplug, or the app coming back to the front). */
+    fun refreshUsb() {
+        usbPresent = !usb.accessoryList.isNullOrEmpty()
     }
+
+    /** The user taps Connect over USB: a session with the paired PC at the other end of the cable. The PC's user is asked to accept. */
+    fun connectUsbNow() {
+        val acc = usb.accessoryList?.firstOrNull()
+        if (acc == null) fail(Problem("No USB connection", "Plug the cable in and wait for the PC to switch this device, then tap Connect.")) else connectUsb(acc, PURPOSE_CONNECT)
+    }
+
+    fun accessoryDetached() = refreshUsb()
 
     fun displayChanged() {
         if (handle != 0L) {
@@ -279,7 +284,7 @@ class SessionController(private val activity: Activity, private val store: Store
             val pc = (target as? Target.Host)?.pc
             pc?.let { store.markPaired(it.id, true) }
             pairedVersion++
-            notice = if (pc != null) "Paired with ${pc.name}. Tap Connect to start." else "Paired. Plug the cable in again, or wait for the PC to switch this device, and it connects."
+            notice = if (pc != null) "Paired with ${pc.name}. Tap Connect to start." else "Paired. Tap Connect over USB to start."
             wantConnected = false
             retryUntilMs = 0
             phase = Phase.Idle

@@ -124,10 +124,13 @@ fun HomeScreen(
             Column(Modifier.padding(16.dp)) {
                 Text("USB cable", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    c.usbHint ?: "Plug this device into the PC. Once it is paired, the PC asks its user to accept, and the monitor appears.",
+                    c.usbHint ?: if (c.usbPresent) "A PC is connected by cable. Pair this device with it once, then tap Connect: the PC asks its user to accept, every time." else "Plug this device into the PC (pdisp must be running there).",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp),
                 )
-                TextButton(onClick = { c.pairUsb() }, modifier = Modifier.align(Alignment.End)) { Text("Pair over USB") }
+                if (c.usbPresent) Row(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { c.pairUsb() }) { Text("Pair over USB") }
+                    FilledTonalButton(onClick = { c.connectUsbNow() }) { Text("Connect over USB") }
+                }
             }
         }
         Spacer(Modifier.height(20.dp))
@@ -280,7 +283,7 @@ fun PairingScreen(c: SessionController, onCancel: () -> Unit) {
             Text(if (code.length == 6) code.substring(0, 3) + " " + code.substring(3) else code, fontSize = 56.sp, fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.height(8.dp))
-            Text("If the codes differ, choose Deny on the PC.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("If the codes differ, choose Refuse on the PC.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(32.dp))
             OutlinedButton(onClick = onCancel) { Text("Cancel") }
         }

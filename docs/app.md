@@ -7,7 +7,7 @@ pairing code, live numbers).
 ## Screens
 | Screen | What it does |
 |---|---|
-| Start | A USB card (what to do, or the USB state: waiting for the cable, charging-only advice, waiting for permission), the saved PCs (each says Paired or Not paired and has a **Pair** or a **Connect** button; the menu renames or removes one), a "Pair over USB" button on the USB card, a "Found on your network" list (PCs announced over mDNS; one tap adds and connects), **Add a PC** (address, optional name, for a PC that is not found; the keyboard opens only in that dialog), a "No PC yet" guide with three steps, and the last problem in a card with what to try (`explain()` in `Session.kt` turns the native text into a title and a hint). Settings are behind the gear. |
+| Start | A USB card (what to do, or the USB state: waiting for the cable, charging-only advice, waiting for permission), the saved PCs (each says Paired or Not paired and has a **Pair** or a **Connect** button; the menu renames or removes one), "Pair over USB" and "Connect over USB" buttons on the USB card (shown while a PC is connected by cable), a "Found on your network" list (PCs announced over mDNS; one tap adds and connects), **Add a PC** (address, optional name, for a PC that is not found; the keyboard opens only in that dialog), a "No PC yet" guide with three steps, and the last problem in a card with what to try (`explain()` in `Session.kt` turns the native text into a title and a hint). Settings are behind the gear. |
 | Connecting | Progress and what is happening (connecting, securing, waiting for the PC's monitor, starting the video, or "lost the PC, reconnecting (attempt N)"), Cancel. |
 | Pairing | The code to compare with the PC's dialog, in large type. Cancel. Shown during the Pair step only. |
 | Streaming | The picture, edge to edge, system bars hidden. Every touch and pen event goes to the PC. **Back** opens a small menu (connection, picture size and rate, statistics switch, Disconnect, Close); Back again closes it. An optional statistics line sits in a corner and lets touches through. |
@@ -17,7 +17,7 @@ pairing code, live numbers).
 **Pairing and connecting are two steps** (`docs/protocol.md` 2.3, `docs/security.md`). Pair is the one-time trust step: the PC's user accepts, comparing the code, and both sides store the other's key; no session starts. Connect starts a session with a paired PC, and the PC's user is asked to accept *every time* (the app waits, up to 30 s: "Waiting for the PC's user to accept this connection"). The app does not connect to a PC it has not paired. A PC that forgot this device answers "not paired", and the app then shows the PC as Not paired again.
 
 Connecting survives a lost link (reconnect with backoff up to 5 s); leaving the app or locking the screen tells the PC why; an address chosen on purpose replaces
-a USB session that nobody answers; stopping a session never blocks the UI thread (`docs/usb.md`); USB attach starts the app and connects over the cable;
+a USB session that nobody answers; stopping a session never blocks the UI thread (`docs/usb.md`); USB attach starts the app and shows the USB card, and nothing connects until you tap **Connect over USB** (or **Pair over USB** the first time);
 rotation is reported to the PC.
 
 ## Checked on a Galaxy Tab S9 FE (Android 17)

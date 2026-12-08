@@ -42,10 +42,18 @@ tap_prompt() {
 	return 1
 }
 
+# The app never connects over the cable by itself (docs/usb.md): the USB card has Pair over USB and Connect over USB. The daemon runs with -P accept, so nobody
+# has to answer on the PC; this script pairs once and then connects with the buttons.
+tap_text() { adb shell uiautomator dump /sdcard/pdisp_ui.xml >/dev/null 2>&1
+	local c; c=$(adb shell cat /sdcard/pdisp_ui.xml | tr '>' '\n' | grep "text=\"$1\"" | grep -o 'bounds="\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]"' | head -1 | tr -cs '0-9' ' ' | awk '{ printf "%d %d", ($1 + $3) / 2, ($2 + $4) / 2 }')
+	[ -n "$c" ] && adb shell input tap $c; }
 "$daemon" -u -P accept -K "$art/pc-id" >"$dlog" 2>&1 &
 dpid=$!
-i=0; while [ $i -lt 120 ] && ! grep -q "streaming to" "$dlog"; do
+paired=0; connected=0
+i=0; while [ $i -lt 160 ] && ! grep -q "streaming to" "$dlog"; do
 	[ $((i % 6)) = 4 ] && tap_prompt
+	if [ $paired = 0 ] && [ $((i % 8)) = 6 ]; then tap_text "Pair over USB" && paired=1; fi
+	if [ $paired = 1 ] && [ $connected = 0 ] && grep -q "paired '" "$dlog"; then sleep 3; tap_text "Connect over USB" && connected=1; fi
 	kill -0 "$dpid" 2>/dev/null || { wait "$dpid"; [ $? = 3 ] && skip "no free evdi device"; fail "daemon exited early"; }
 	sleep 0.5; i=$((i + 1)); done
 grep -q "USB accessory" "$dlog" || fail "the daemon never found the tablet on USB"
