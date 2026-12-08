@@ -36,4 +36,33 @@ int mdns_start(const struct mdns_svc *s, struct mdns **out);
 /* Sends the goodbye (TTL 0) and stops. */
 void mdns_stop(struct mdns *m);
 
+/* ---- finding devices: the other direction (docs/discovery.md). A device that has discovery on announces
+ * "_pdisp-device._tcp"; the PC asks for it every few seconds and keeps what answers. The query and the parsing are
+ * plain functions (tests/test_mdns.c). */
+#define MDNS_DEVICE_SERVICE "_pdisp-device._tcp.local"
+
+struct mdns_found {
+	char instance[64]; /* the name the device gave itself, e.g. "SM-X510" */
+	char fp[40];	   /* its key fingerprint from the TXT record ("fp="), or empty */
+	uint32_t ipv4_be;  /* the address, network order */
+	uint16_t port;	   /* the TCP port it listens on */
+};
+
+/* A PTR query for `service` (e.g. MDNS_DEVICE_SERVICE). Returns the length, or 0 if `cap` is too small. */
+size_t mdns_build_query(uint8_t *buf, size_t cap, const char *service);
+
+/* Reads a response and fills `out` with every instance of `service` it describes completely (PTR, SRV, TXT and an
+ * address). `gone[i]` is set for an instance announced with TTL 0 (it left; its address and port may be missing).
+ * `ttl[i]` is the PTR record's TTL. Returns how many were filled. */
+int mdns_parse_found(const uint8_t *pkt, size_t len, const char *service, struct mdns_found *out, bool *gone,
+		     uint32_t *ttl, int max);
+
+struct mdns_browser;
+/* Starts a thread that asks for `service` on every IPv4 network and keeps the answers. Returns 0 or a negative errno.
+ */
+int mdns_browse_start(const char *service, struct mdns_browser **out);
+/* Copies what is known right now (entries that expired are dropped) into `out`; returns the count. */
+int mdns_browse_list(struct mdns_browser *b, struct mdns_found *out, int max);
+void mdns_browse_stop(struct mdns_browser *b);
+
 #endif
