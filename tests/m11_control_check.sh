@@ -112,10 +112,13 @@ echo "ok 6: disconnect removed the session and the monitor"
 state | jq -e '.config.discovery == true' >/dev/null || fail "discovery should start on: $(state)"
 C set discovery off | jq -e '.ok == true' >/dev/null || fail "set discovery off failed"
 wait_state '.config.discovery == false' 5 || fail "discovery did not switch off: $(state)"
+i=0; while [ $i -lt 25 ] && ! grep -q "no longer announcing" "$art/daemon.log"; do sleep 0.2; i=$((i + 1)); done # the loop that waits applies the switch within a pass
 grep -q "no longer announcing" "$art/daemon.log" || fail "the daemon did not stop announcing"
 grep -q '^discovery=0$' "$art/pc/pdispd.conf" || fail "the discovery switch was not saved"
 C set discovery on | jq -e '.ok == true' >/dev/null || fail "set discovery on failed"
 wait_state '.config.discovery == true' 5 || fail "discovery did not switch on again: $(state)"
+i=0; while [ $i -lt 25 ] && [ "$(grep -c 'announcing "' "$art/daemon.log")" -lt 2 ]; do sleep 0.2; i=$((i + 1)); done
+[ "$(grep -c 'announcing "' "$art/daemon.log")" -ge 2 ] || fail "the daemon did not announce again"
 C set discovery maybe | jq -e '.ok == false' >/dev/null || fail "a value that is not on or off was accepted"
 C set usb off | jq -e '.ok == false and (.error | test("not started with -u"))' >/dev/null || fail "usb off on a daemon without -u should be refused: $(C set usb off)"
 echo "ok 6b: discovery switches at once and is saved; usb is refused without -u"
