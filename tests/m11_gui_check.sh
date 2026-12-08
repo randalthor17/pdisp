@@ -30,11 +30,14 @@ i=0; while [ $i -lt 50 ] && ! [ -S "$sock" ]; do
 "$gui" --socket "$sock" --test-answer always --screenshot "$art/status.png" --delay 9000 >"$art/gui1.log" 2>&1 &
 gpid=$!
 sleep 1.5
-timeout 40 "$viewer" 127.0.0.1 "$PORT" -i "$art/phone" -S 14 >"$art/viewer.log" 2>&1 &
+timeout 40 "$viewer" 127.0.0.1 "$PORT" -i "$art/phone" -P >"$art/viewer0.log" 2>&1 # the pairing step, answered through the GUI
+grep -q "^PAIRED" "$art/viewer0.log" || fail "the pairing was not answered through the GUI"
+timeout 40 "$viewer" 127.0.0.1 "$PORT" -i "$art/phone" -S 14 >"$art/viewer.log" 2>&1 & # then the connection, which the GUI is asked too
 vpid=$!
 wait "$gpid"; grc=$?; gpid=
 [ "$grc" = 0 ] || fail "the GUI exited with $grc"
-grep -q "authorised 'pdisp-view' .* for good" "$art/daemon.log" || fail "the pairing was not answered through the GUI"
+grep -q "paired 'pdisp-view'" "$art/daemon.log" || fail "the pairing was not answered through the GUI"
+grep -q "connection of 'pdisp-view' accepted" "$art/daemon.log" || fail "the connection was not answered through the GUI"
 grep -qi "warning\|error\|undefined" "$art/gui1.log" && { echo "NOTE: the GUI logged:"; grep -i "warning\|error\|undefined" "$art/gui1.log" | head -3; }
 wait "$vpid"; vrc=$?; vpid=
 [ "$vrc" = 0 ] || fail "the viewer failed (exit $vrc)"

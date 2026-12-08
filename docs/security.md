@@ -36,17 +36,24 @@ all keys), plus every failure: a wrong prologue, any single flipped byte of mess
 key, wrong order, replayed message. The primitives are checked against RFC 8439, RFC 7748 and BLAKE2b/HMAC vectors from independent
 implementations (`tests/test_crypto.c`).
 
-## Authorisation and pairing
-After the handshake the phone sends HELLO (now encrypted) and the PC decides from the phone's key:
-- **In `authorized_keys`**: continue, no prompt.
-- **Unknown**: depends on `pdispd -P`:
-  - `ask` (default): the PC sends PAIRING_REQUIRED and prints the device's name, key fingerprint and a **six-digit code**, then waits
-    (90 s) for `y` (allow, remember), `o` (this time only) or anything else (refuse). The phone shows its own copy of the code.
+## Pairing and connecting (two steps, each asked of the PC's user every time)
+After the handshake the phone sends HELLO (now encrypted) with a **purpose**: pair, or connect (docs/protocol.md 2.3). Pairing is the one-time trust step;
+connecting starts a session with a device that is already paired. Being paired is not consent to a session: each connection is asked too.
+- **Pairing** (`pdisp-view -P`, the app's Pair button): the PC prompts for an unknown key. A key that is already paired is told PAIRED at once.
+  - `ask` (default, `pdispd -P ask`): the PC sends PAIRING_REQUIRED and asks its user (the GUI dialog; or the `-A` command; or the terminal with a
+    `y` or `N` prompt), showing the device's name, key fingerprint and a **six-digit code**, and waits 90 s. The phone shows its own copy of the code.
     The code is a hash of the handshake transcript: **if someone sits in the middle, the two sides computed different transcripts and
-    the codes differ**, which is the person's cue to answer no. The person is the second factor.
-  - `deny`: reply REJECT (not authorised). `accept`: add the key without asking (development, logged as a warning).
-- The phone remembers the PC's key in `known_pcs` once the PC lets it in. (The phone trusts a PC on first use; the pairing code is the
-  protection against a middle-man at that moment. A phone that talks to a PC whose key it has not seen shows the code again.)
+    the codes differ**, which is the person's cue to answer no. The person is the second factor. Only a yes (`y`) pairs; "this time only" is not an
+    answer to a pairing. A yes stores the key in `authorized_keys` and answers PAIRED; the phone stores the PC's key in `known_pcs`. No session and no
+    virtual monitor are made.
+  - `deny`: REJECT 2 (this PC does not pair new devices). `accept`: pair without asking (development, logged as a warning).
+- **Connecting** (the app's Connect button, a plug-in over USB): the key must be paired, else REJECT 7 (pair first). The PC sends CONNECT_PENDING and
+  asks its user, **every time** (the GUI dialog, the `-A` command with `PDISP_ASK_KIND=connect`, or the terminal), and waits 30 s: yes and "this
+  time only" let it in, a no is REJECT 8, no answer is REJECT 9. Nothing is remembered between connections. `pdispd -Q accept` turns the prompt off (for
+  a PC nobody sits at, and for tests), `-Q deny` refuses every connection; `-P accept` implies `-Q accept` unless `-Q` is given.
+- With neither the GUI nor a terminal to ask (the systemd service with the GUI not running), the PC cannot ask and refuses after the timeout.
+- The phone does not trust a PC on first use any more: it connects only to a PC whose key it has paired. (A phone that meets an unknown PC key at a
+  connection stops and offers to pair, comparing the code.)
 - A stranger that fails or abandons the handshake is dropped after at most 10 s and does not stop the daemon. Rejection leaves no
   monitor behind: the virtual output is created only after authorisation.
 

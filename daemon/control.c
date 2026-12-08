@@ -42,7 +42,7 @@ static struct {
 	bool pair_done_pending;
 	char pair_done_msg[160];
 	unsigned pair_id, pair_code;
-	char pair_name[64], pair_fp[40];
+	char pair_name[64], pair_fp[40], pair_kind[8]; /* kind: "pair" or "connect" */
 	int pair_answer;
 	struct client cl[MAX_CLIENTS];
 	atomic_bool quit; /* set by control_stop, read by the server thread */
@@ -287,6 +287,7 @@ static void announce_pairing(void)
 	jw_obj_begin(&w);
 	jw_str(&w, "event", "pairing");
 	jw_int(&w, "id", G.pair_id);
+	jw_str(&w, "kind", G.pair_kind);
 	jw_str(&w, "name", G.pair_name);
 	jw_str(&w, "fingerprint", G.pair_fp);
 	char code[16];
@@ -521,7 +522,7 @@ void control_publish(const struct ctl_state *s)
 		wake();
 }
 
-int control_pair_ask(const char *name, const char *fingerprint, unsigned code, int timeout_ms,
+int control_pair_ask(const char *kind, const char *name, const char *fingerprint, unsigned code, int timeout_ms,
 		     const volatile sig_atomic_t *stop)
 {
 	if (!G.running)
@@ -534,6 +535,7 @@ int control_pair_ask(const char *name, const char *fingerprint, unsigned code, i
 	static unsigned next_id = 1;
 	G.pair_id = next_id++;
 	G.pair_code = code;
+	snprintf(G.pair_kind, sizeof G.pair_kind, "%s", kind);
 	snprintf(G.pair_name, sizeof G.pair_name, "%s", name);
 	snprintf(G.pair_fp, sizeof G.pair_fp, "%s", fingerprint);
 	G.pair_pending = true;

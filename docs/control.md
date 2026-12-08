@@ -14,7 +14,7 @@
 |---|---|---|
 | `hello` | on connect | `version` ("1") |
 | `state` | on connect, on a change, otherwise at most 4 times a second while numbers move | `usb`, `net`, `port`, `usb_state` (`off`, `waiting`, `accessory`), `session` (null or `device`, `transport` (`usb`, `network`), `codec` (`hevc` or `h264`), `width`, `height` (the virtual output), `coded_width`, `coded_height` (the encoded picture), `refresh_hz`, `seconds`, `fps` (pictures sent per second, refinement included), `bitrate_mbps`, `queue_ms`, `phone_queue_ms`, `phone_decode_ms`, `frames_lost`, `idr_frames`, `repair_packets`), `monitor` (null or `connector`, `grace`: kept for a lost device), `config` (`refresh_cap_hz`, `bitrate_kbps`, `max_bitrate_kbps`, `grace_secs`, `refine_frames`, `coded_scale_percent` (25 to 100), `codecs`: `hevc,h264`, `hevc` or `h264`) |
-| `pairing` | an unknown device asks to be trusted, to clients that sent `subscribe` with `"pairing":true` | `id`, `name`, `fingerprint`, `code` (six digits: the device shows the same) |
+| `pairing` | a device asks something of the user, every time, to clients that sent `subscribe` with `"pairing":true` | `id`, `kind` (`pair`: store its key, with a code; `connect`: a paired device wants a session now, no code), `name`, `fingerprint`, `code` (six digits for a pair: the device shows the same; `000000` for a connect) |
 | `pairing_done` | the request was decided or timed out | `id`, `result` (`always`, `once`, `deny`, `timeout`) |
 
 ## Commands (client to daemon)

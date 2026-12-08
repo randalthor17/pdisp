@@ -460,12 +460,19 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 	}
 	LOG("phone '%s': %ux%u at %u dpi, %u refresh rates", hello.device_name, hello.native_width, hello.native_height,
 	    hello.density_dpi, hello.n_refresh);
-	if (!x->C.insecure && !authorize(x, ctl, &c->dev, x->ks_path))
-		return END_REJECTED;
 	if (hello.proto_min > PROTO_VERSION || hello.proto_max < PROTO_VERSION) {
 		reject(ctl, 1, "no common protocol version");
 		return END_REJECTED;
 	}
+	if (hello.purpose == PROTO_PURPOSE_PAIR) { /* only the one-time trust step: no session, no monitor */
+		if (x->C.insecure)
+			reject(ctl, 2, "pairing needs the secure protocol");
+		else
+			pair_device(x, ctl, &c->dev, x->ks_path);
+		return END_REJECTED; /* nobody was served: a monitor kept for a lost device is as it was */
+	}
+	if (!x->C.insecure && !authorize_connect(x, ctl, &c->dev, x->ks_path))
+		return END_REJECTED;
 	/* the video codec: what the phone can decode, within what this PC allows (the encoder is opened in bring_up,
 	 * which may find the GPU cannot do the best one) */
 	unsigned codec_set = x->C.codecs & codec_set_from_offers(hello.codecs, hello.n_codecs);

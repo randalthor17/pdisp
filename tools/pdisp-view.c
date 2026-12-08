@@ -619,6 +619,8 @@ static void usage(const char *argv0)
 		"  -q pct        drop this percentage of the INPUT datagrams we send (tests the "
 		"repeat-until-acknowledged stream)\n"
 		"  -i DIR        identity and known_pcs directory (default ~/.config/pdisp-view)\n"
+		"  -P            only pair (HELLO purpose pair), no session: the PC's user accepts, the key is stored, "
+		"the viewer exits\n"
 		"  -I            INSECURE: no handshake, no encryption (only for a daemon started with -I)\n"
 		"  -K us         skew this viewer's clock by this many microseconds (tests the clock sync)\n"
 		"  -v            log every decoded frame\n",
@@ -646,9 +648,10 @@ int main(int argc, char **argv)
 	double input_drop_pct = 0, touch_delay = 1;
 	int close_reason = 0;
 	bool insecure = false;
+	bool pair_only = false;
 	double change_after = 0;
 	unsigned change_w = 0, change_h = 0;
-	while ((opt = getopt(argc, argv, "W:H:r:D:S:o:cGg:wL:B:K:X:i:j:J:q:C:F:M:IQvh")) != -1) {
+	while ((opt = getopt(argc, argv, "W:H:r:D:S:o:cGg:wL:B:K:X:i:j:J:q:C:F:M:IPQvh")) != -1) {
 		switch (opt) {
 		case 'W':
 			nw = (unsigned)atoi(optarg);
@@ -723,6 +726,9 @@ int main(int argc, char **argv)
 			break;
 		case 'I':
 			insecure = true;
+			break;
+		case 'P':
+			pair_only = true;
 			break;
 		case 'X':
 			if (sscanf(optarg, "%lf:%ux%u", &change_after, &change_w, &change_h) != 3) {
@@ -818,6 +824,7 @@ int main(int argc, char **argv)
 	if (strstr(offer, "h264"))
 		hello.codecs[hello.n_codecs++] = (struct proto_codec_offer){PROTO_CODEC_H264, limit_h264};
 	hello.max_touch_points = 10;
+	hello.purpose = pair_only ? PROTO_PURPOSE_PAIR : PROTO_PURPOSE_CONNECT;
 	hello.max_udp_payload = 1472;
 	snprintf(hello.app_version, sizeof hello.app_version, "test");
 	uint8_t b[2048];
@@ -838,6 +845,19 @@ int main(int argc, char **argv)
 		fflush(stdout);
 		r = net_ctl_recv(&ctl, &type, &payload, &plen, 120000);
 	}
+	if (r == 1 && type == PROTO_CTL_CONNECT_PENDING) { /* the PC asks its user to accept this connection */
+		LOG("waiting for the PC's user to accept the connection");
+		printf("CONNECT_PENDING\n");
+		fflush(stdout);
+		r = net_ctl_recv(&ctl, &type, &payload, &plen, 60000);
+	}
+	if (r == 1 && type == PROTO_CTL_PAIRED) { /* the pairing step is done: both keys are stored */
+		if (new_pc && keystore_add(pcs_path, pc.pub, pc.name) == 0)
+			LOG("remembered this PC");
+		LOG("paired");
+		printf("PAIRED\n");
+		return 0;
+	}
 	if (r != 1) {
 		fprintf(stderr, "no answer to HELLO (%d)\n", r);
 		return 1;
@@ -846,7 +866,10 @@ int main(int argc, char **argv)
 		struct proto_reject rj;
 		if (proto_reject_decode(payload, plen, &rj) == 0)
 			fprintf(stderr, "rejected (%u): %s\n", rj.reason, rj.text);
-		return rj.reason == 2 || rj.reason == 5 || rj.reason == 6 ? 5 : 3;
+		return rj.reason == 2 || rj.reason == 5 || rj.reason == 6 || rj.reason == 7 || rj.reason == 8 ||
+				       rj.reason == 9
+			       ? 5
+			       : 3;
 	}
 	struct proto_setup su;
 	if (type != PROTO_CTL_SETUP || proto_setup_decode(payload, plen, &su) != 0) {

@@ -29,10 +29,11 @@ static int read_answer(int timeout_ms)
 	}
 }
 
-/* Runs the pairing prompt command (-A) through sh with PDISP_PEER_NAME, PDISP_PEER_KEY and PDISP_PAIR_CODE set, and
- * waits for it: exit status 0 allows the device for good, 2 allows it this time only, anything else denies. Returns the
- * same letters as read_answer: y, o, n, or -1 on timeout. */
-static int ask_command(const char *cmd, const char *name, const char *fp, unsigned code, int timeout_ms)
+/* Runs the prompt command (-A) through sh with PDISP_ASK_KIND (pair or connect), PDISP_PEER_NAME, PDISP_PEER_KEY and
+ * PDISP_PAIR_CODE set, and waits for it: exit status 0 allows the device for good, 2 allows it this time only, anything
+ * else denies. Returns the same letters as read_answer: y, o, n, or -1 on timeout. */
+static int ask_command(const char *cmd, const char *kind, const char *name, const char *fp, unsigned code,
+		       int timeout_ms)
 {
 	pid_t pid = fork();
 	if (pid < 0)
@@ -40,6 +41,7 @@ static int ask_command(const char *cmd, const char *name, const char *fp, unsign
 	if (pid == 0) {
 		char codebuf[16];
 		snprintf(codebuf, sizeof codebuf, "%06u", code);
+		setenv("PDISP_ASK_KIND", kind, 1); /* pair or connect */
 		setenv("PDISP_PEER_NAME", name, 1);
 		setenv("PDISP_PEER_KEY", fp, 1);
 		setenv("PDISP_PAIR_CODE", codebuf, 1);
@@ -72,70 +74,131 @@ static int ask_command(const char *cmd, const char *name, const char *fp, unsign
 	return WEXITSTATUS(st) == 0 ? 'y' : WEXITSTATUS(st) == 2 ? 'o' : 'n';
 }
 
-/* Decides whether a device whose key the handshake proved may use this PC. Returns 1 to continue; otherwise the device
- * has been told why and the caller ends the session. */
-int authorize(struct pdispd *x, struct net_ctl *ctl, const struct hs_peer *peer, const char *ks_path)
+/* Asks the PC's user, through the first way that exists: a GUI that listens for requests, the -A command, or the
+ * terminal. `kind` is "pair" or "connect". Returns 'y' (allow for good: only meaningful for pairing), 'o' (this time
+ * only), 'n', or -1 when nobody answered in time. */
+static int ask_user(struct pdispd *x, const char *kind, const char *name, const char *fp, unsigned code, int timeout_ms)
+{
+	int a = control_pair_ask(kind, name, fp, code, timeout_ms, &pdispd_stop);
+	if (a != -2)
+		return a; /* answered, or timed out, there */
+	if (x->C.pair_cmd)
+		return ask_command(x->C.pair_cmd, kind, name, fp, code, timeout_ms);
+	if (!strcmp(kind, "pair"))
+		fprintf(stderr,
+			"\nA device wants to pair with this PC.\n   name: %s\n   key:  %s\n   code: %06u   (it must be "
+			"the same on the device's screen)\n"
+			"Pair it?  [y] yes  [N] no: ",
+			name, fp, code);
+	else
+		fprintf(stderr,
+			"\nA paired device wants to start a session on this PC.\n   name: %s\n   key:  %s\nAllow it?  "
+			"[y] yes  [N] no: ",
+			name, fp);
+	fflush(stderr);
+	int r = read_answer(timeout_ms);
+	fprintf(stderr, "\n");
+	return r;
+}
+
+/* HELLO with purpose PAIR: the one-time step that makes a device trusted. Sends PAIRED when the key is (now) stored, or
+ * REJECT. The connection ends either way: no session and no monitor. Returns 1 when the device is paired. */
+int pair_device(struct pdispd *x, struct net_ctl *ctl, const struct hs_peer *peer, const char *ks_path)
 {
 	char fp[IDENTITY_FINGERPRINT_LEN], known[64];
 	identity_fingerprint(peer->pub, fp);
 	int k = keystore_find(ks_path, peer->pub, known, sizeof known);
-	if (k > 0) {
-		LOG("authorised device '%s' (key %s)", known, fp);
-		return 1;
-	}
 	if (k < 0) {
 		LOG("cannot read %s: %s", ks_path, strerror(-k));
-		reject(ctl, 2, "this PC cannot read its list of authorised devices");
+		reject(ctl, 2, "this PC cannot read its list of paired devices");
 		return 0;
+	}
+	if (k > 0) {
+		LOG("'%s' (key %s) is already paired", known, fp);
+		net_ctl_send(ctl, PROTO_CTL_PAIRED, NULL, 0);
+		return 1;
 	}
 	LOG("unknown device '%s' (key %s), pairing code %06u", peer->name, fp, peer->sas);
 	if (x->C.pair_mode == PAIR_DENY) {
-		reject(ctl, 2, "this device is not authorised");
+		reject(ctl, 2, "this PC does not pair new devices");
 		return 0;
 	}
+	int a = 'y';
 	if (x->C.pair_mode == PAIR_ACCEPT) {
-		LOG("WARNING: -P accept: authorising '%s' without asking", peer->name);
-		int e = keystore_add(ks_path, peer->pub, peer->name);
-		if (e)
-			LOG("could not save the key: %s", strerror(-e));
-		return 1;
-	}
-	net_ctl_send(ctl, PROTO_CTL_PAIRING_REQUIRED, NULL, 0); /* the device shows its own copy of the code */
-	int a = control_pair_ask(peer->name, fp, peer->sas, 90000,
-				 &pdispd_stop); /* a GUI that listens for pairing requests asks the user */
-	if (a != -2) {
-		/* answered (or timed out) there */
-	} else if (x->C.pair_cmd) {
-		a = ask_command(x->C.pair_cmd, peer->name, fp, peer->sas, 90000);
+		LOG("WARNING: -P accept: pairing '%s' without asking", peer->name);
 	} else {
-		fprintf(stderr,
-			"\nA device wants to use this PC as a second monitor.\n   name: %s\n   key:  %s\n   code: %06u "
-			"  (it must be the same on the device's screen)\n"
-			"Allow it?  [y] always  [o] this time only  [N] no: ",
-			peer->name, fp, peer->sas);
-		fflush(stderr);
-		a = read_answer(90000);
+		net_ctl_send(ctl, PROTO_CTL_PAIRING_REQUIRED, NULL, 0); /* the device shows its own copy of the code */
+		a = ask_user(x, "pair", peer->name, fp, peer->sas, 90000);
 	}
-	if (a == 'y' || a == 'o') {
-		fprintf(stderr, "\n");
-		if (a == 'y') {
-			int e = keystore_add(ks_path, peer->pub, peer->name);
-			if (e)
-				LOG("could not save the key: %s", strerror(-e));
-			else
-				LOG("authorised '%s' (key %s) for good", peer->name, fp);
-		} else {
-			LOG("authorised '%s' (key %s) for this session only", peer->name, fp);
+	if (a == 'y') { /* pairing is for good: "this time only" is not an answer to it, so it does not pair */
+		int e = keystore_add(ks_path, peer->pub, peer->name);
+		if (e) {
+			LOG("could not save the key: %s", strerror(-e));
+			reject(ctl, 2, "this PC could not save the pairing");
+			return 0;
 		}
+		LOG("paired '%s' (key %s)", peer->name, fp);
+		net_ctl_send(ctl, PROTO_CTL_PAIRED, NULL, 0);
 		return 1;
 	}
-	fprintf(stderr, "\n");
 	if (a == -1) {
 		LOG("no answer: pairing with '%s' timed out", peer->name);
 		reject(ctl, 6, "pairing timed out on the PC");
 	} else {
 		LOG("pairing with '%s' was denied", peer->name);
 		reject(ctl, 5, "pairing was denied on the PC");
+	}
+	return 0;
+}
+
+/* HELLO with purpose CONNECT: the device must already be paired, and the PC's user accepts each connection. Returns 1
+ * to go on; otherwise the device has been told why (REJECT 7 not paired, 8 refused, 9 no answer) and the caller ends
+ * the session. */
+int authorize_connect(struct pdispd *x, struct net_ctl *ctl, const struct hs_peer *peer, const char *ks_path)
+{
+	char fp[IDENTITY_FINGERPRINT_LEN], known[64];
+	identity_fingerprint(peer->pub, fp);
+	int k = keystore_find(ks_path, peer->pub, known, sizeof known);
+	if (k < 0) {
+		LOG("cannot read %s: %s", ks_path, strerror(-k));
+		reject(ctl, 2, "this PC cannot read its list of paired devices");
+		return 0;
+	}
+	if (k == 0) {
+		if (x->C.pair_mode == PAIR_ACCEPT) { /* development: no separate pairing step */
+			LOG("unknown device '%s' (key %s), pairing code %06u", peer->name, fp, peer->sas);
+			LOG("WARNING: -P accept: pairing '%s' without asking", peer->name);
+			int e = keystore_add(ks_path, peer->pub, peer->name);
+			if (e)
+				LOG("could not save the key: %s", strerror(-e));
+			return 1;
+		}
+		LOG("'%s' (key %s) is not paired: it must pair first", peer->name, fp);
+		reject(ctl, 7, "this device is not paired with this PC: pair it first");
+		return 0;
+	}
+	if (x->C.connect_mode == PAIR_ACCEPT) {
+		LOG("WARNING: accepting the connection of '%s' without asking (-Q accept)", known);
+		return 1;
+	}
+	if (x->C.connect_mode == PAIR_DENY) {
+		LOG("the connection of '%s' was refused (-Q deny)", known);
+		reject(ctl, 8, "this PC does not accept connections");
+		return 0;
+	}
+	net_ctl_send(ctl, PROTO_CTL_CONNECT_PENDING, NULL, 0); /* so the device can say it is waiting for the PC */
+	LOG("'%s' (key %s) asks to connect: asking the user", known, fp);
+	int a = ask_user(x, "connect", known, fp, 0, 30000);
+	if (a == 'y' || a == 'o') {
+		LOG("connection of '%s' accepted", known);
+		return 1;
+	}
+	if (a == -1) {
+		LOG("no answer: the connection of '%s' timed out", known);
+		reject(ctl, 9, "the PC's user did not answer in time");
+	} else {
+		LOG("the connection of '%s' was refused", known);
+		reject(ctl, 8, "the connection was refused on the PC");
 	}
 	return 0;
 }

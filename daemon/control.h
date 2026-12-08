@@ -47,10 +47,10 @@ int control_start(const char *path, const struct control_ops *ops);
 void control_stop(void);
 void control_publish(const struct ctl_state *s);
 
-/* Asks the connected GUI to approve a device. Returns -2 if no client is listening for pairing requests (the caller
- * falls back to its own prompt), otherwise 'y' (always), 'o' (this time only), 'n' (deny), or -1 on timeout or when
- * *stop is set. */
-int control_pair_ask(const char *name, const char *fingerprint, unsigned code, int timeout_ms,
+/* Asks the connected GUI to approve a device. `kind` is "pair" (store its key for good) or "connect" (let this one
+ * session start). Returns -2 if no client is listening for requests (the caller falls back to its own prompt),
+ * otherwise 'y' (always), 'o' (this time only), 'n' (deny), or -1 on timeout or when *stop is set. */
+int control_pair_ask(const char *kind, const char *name, const char *fingerprint, unsigned code, int timeout_ms,
 		     const volatile sig_atomic_t *stop);
 
 #endif

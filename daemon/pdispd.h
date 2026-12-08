@@ -58,8 +58,10 @@ struct config {
 	const char *name, *serial_text, *render_node;
 	uint32_t serial;
 	int card;
-	const char *config_dir;	  /* identity and authorized_keys live here (default ~/.config/pdisp) */
-	int pair_mode;		  /* what to do with a device that is not in authorized_keys */
+	const char *config_dir; /* identity and authorized_keys live here (default ~/.config/pdisp) */
+	int connect_mode; /* what to do when a paired device asks to start a session (PAIR_ASK: the user is asked every
+			     time) */
+	int pair_mode;	  /* what to do with a device that is not in authorized_keys */
 	const char *pair_cmd;	  /* -A: command that asks the user (no terminal under systemd); see ask_command */
 	const char *control_path; /* -C: the control socket (default $XDG_RUNTIME_DIR/pdisp/control.sock; "none" turns
 				     it off) */
@@ -83,7 +85,16 @@ struct config {
 };
 
 /* which settings the command line gave (they win over the settings file a client may change) */
-enum { CONF_R = 1, CONF_B = 2, CONF_BMAX = 4, CONF_G = 8, CONF_F = 16, CONF_CODECS = 32, CONF_SCALE = 64 };
+enum {
+	CONF_R = 1,
+	CONF_B = 2,
+	CONF_BMAX = 4,
+	CONF_G = 8,
+	CONF_F = 16,
+	CONF_CODECS = 32,
+	CONF_SCALE = 64,
+	CONF_Q = 128
+};
 
 /* ---- the live session */
 
@@ -243,7 +254,8 @@ void connector_name(struct pdispd *x, char *out, size_t cap);
 void teardown_output(struct pdispd *x);
 
 /* ---- pdispd_pairing.c: asking whether a new device may connect */
-int authorize(struct pdispd *x, struct net_ctl *ctl, const struct hs_peer *peer, const char *ks_path);
+int pair_device(struct pdispd *x, struct net_ctl *ctl, const struct hs_peer *peer, const char *ks_path);
+int authorize_connect(struct pdispd *x, struct net_ctl *ctl, const struct hs_peer *peer, const char *ks_path);
 
 /* ---- pdispd_input.c: the phone's touchscreen and pen on this PC */
 void touch_stop(struct pdispd *x);
