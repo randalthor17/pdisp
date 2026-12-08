@@ -5,7 +5,7 @@
 #   - phone silent (frozen, as when Wi-Fi drops without a goodbye): noticed in a few seconds, then the same grace period
 #   - the phone comes back within the grace period: the same monitor, never gone in between, and it streams again
 #   - it comes back too late: a new monitor
-#   - the phone locks its screen (CLOSE reason 1) or disconnects on purpose: the monitor goes at once
+#   - the phone locks its screen (CLOSE reason 1), the user chooses Disconnect (reason 4) or the app leaves the foreground (reason 0): the monitor goes at once
 #   - the phone comes back needing another size: the monitor follows and streams
 #   - the daemon is restarted: the monitor goes, and returns with the same identity
 # Needs niri, jq, a free evdi device and a VAAPI HEVC encoder. Exits 77 (meson: skipped) otherwise.
@@ -100,12 +100,20 @@ grep -q "its screen locked" "$art/daemon.log" || fail "the daemon did not recogn
 grep -q "removing the virtual output" "$art/daemon.log" || fail "the daemon did not remove the output"
 echo "   ok: gone ${gone} ms after the close"
 
-echo "-- 5. the phone disconnects on purpose: gone at once"
-start_viewer 1080 2400 -S 4
+echo "-- 5. the user chooses Disconnect on the phone (CLOSE reason 4): gone at once"
+start_viewer 1080 2400 -S 4 -C 4
 wait_present 150 || fail "the monitor did not appear"
 wait "$vpid" 2>/dev/null; vpid=
 gone=$(wait_gone 8) || fail "the monitor stayed after a deliberate disconnect"
-grep -q "(on purpose)" "$art/daemon.log" || fail "the daemon did not see a deliberate close"
+grep -q "(the user chose Disconnect)" "$art/daemon.log" || fail "the daemon did not see a deliberate close"
+echo "   ok: gone ${gone} ms after the close"
+
+echo "-- 5b. the phone leaves the foreground (CLOSE reason 0): the monitor goes at once too (the app comes back by itself)"
+start_viewer 1080 2400 -S 4
+wait_present 150 || fail "the monitor did not appear"
+wait "$vpid" 2>/dev/null; vpid=
+gone=$(wait_gone 8) || fail "the monitor stayed after the phone left the app"
+grep -q "(it left the app)" "$art/daemon.log" || fail "the daemon did not see the phone leave the app"
 echo "   ok: gone ${gone} ms after the close"
 
 echo "-- 6. a silent phone (frozen, no goodbye): noticed, then the grace period"
