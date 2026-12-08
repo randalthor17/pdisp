@@ -40,6 +40,11 @@ enum proto_ctl_type {
 				      stored this device's key; the connection then ends */
 	PROTO_CTL_CONNECT_PENDING = 0x0008, /* PC to phone, after a HELLO with purpose CONNECT: the PC is asking its
 					       user to accept this connection (SETUP or REJECT follows) */
+	PROTO_CTL_INTENT =
+		0x0009, /* from the side that opened the connection when that is the PC: what it wants (pair or
+			   connect). The device answers ACCEPT (a pairing), HELLO (a connection) or REJECT */
+	PROTO_CTL_ACCEPT = 0x000a, /* device to PC: the device's user accepted the pairing; the PC's user confirms the
+				      code next, then PAIRED */
 	PROTO_CTL_RECONFIGURE = 0x0010,
 	PROTO_CTL_RECONFIGURE_ACK = 0x0011,
 	PROTO_CTL_DISPLAY_CHANGED = 0x0012,
@@ -154,6 +159,16 @@ enum proto_close_reason {
 #define PROTO_RETRY_AS_LOST (-1)
 #define PROTO_GOING_AWAY_RETRY_SECS 60
 int proto_close_retry_secs(uint16_t reason);
+
+/* INTENT: a connection that the PC opens (to a device it found on the network). The roles of the handshake follow who
+ * opened the connection; the roles of the video do not: the PC still sends it. Both users are asked, every time: the
+ * device's by the app, the PC's by what started it. */
+struct proto_intent {
+	uint8_t purpose;	   /* enum proto_purpose */
+	char name[PROTO_NAME_MAX]; /* the PC's name, for the device's screen */
+};
+int proto_intent_encode(const struct proto_intent *m, uint8_t *out, size_t cap);
+int proto_intent_decode(const uint8_t *buf, size_t len, struct proto_intent *m);
 
 struct proto_close {
 	uint16_t reason; /* enum proto_close_reason */

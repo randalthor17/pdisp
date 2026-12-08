@@ -209,6 +209,20 @@ static void test_roundtrips(void)
 	snprintf(c.text, sizeof c.text, "screen locked");
 	n = proto_close_encode(&c, b, sizeof b);
 	CHECK(n > 0 && proto_close_decode(b, (size_t)n, &c2) == 0 && memcmp(&c, &c2, sizeof c) == 0);
+	/* INTENT: what the PC wants when it opens the connection */
+	struct proto_intent want = {.purpose = PROTO_PURPOSE_PAIR}, want2;
+	snprintf(want.name, sizeof want.name, "my PC");
+	n = proto_intent_encode(&want, b, sizeof b);
+	CHECK(n > 0 && proto_intent_decode(b, (size_t)n, &want2) == 0 && want2.purpose == PROTO_PURPOSE_PAIR &&
+	      !strcmp(want2.name, "my PC"));
+	want.purpose = PROTO_PURPOSE_CONNECT;
+	n = proto_intent_encode(&want, b, sizeof b);
+	CHECK(n > 0 && proto_intent_decode(b, (size_t)n, &want2) == 0 && want2.purpose == PROTO_PURPOSE_CONNECT);
+	want.purpose = 2; /* neither: refused when encoding and when decoding */
+	CHECK(proto_intent_encode(&want, b, sizeof b) < 0);
+	b[0] = 2;
+	CHECK(proto_intent_decode(b, 4, &want2) != 0);
+
 	/* every reason, and one from the future, survives the wire; what the receiver does with it is one rule */
 	for (unsigned r = 0; r <= 7; r++) {
 		struct proto_close a = {.reason = (uint16_t)r}, d;

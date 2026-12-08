@@ -361,6 +361,28 @@ int proto_reject_decode(const uint8_t *buf, size_t len, struct proto_reject *m)
 	return rfinish(&r);
 }
 
+int proto_intent_encode(const struct proto_intent *m, uint8_t *out, size_t cap)
+{
+	if (m->purpose > PROTO_PURPOSE_PAIR)
+		return -EINVAL;
+	struct wr w = {out, cap, 0, 0};
+	w8(&w, m->purpose);
+	wstr(&w, m->name, PROTO_NAME_MAX);
+	return wfinish(&w);
+}
+
+int proto_intent_decode(const uint8_t *buf, size_t len, struct proto_intent *m)
+{
+	struct rd r = {buf, len, 0, 0};
+	memset(m, 0, sizeof *m);
+	m->purpose = r8(&r);
+	rstr(&r, m->name, PROTO_NAME_MAX);
+	if (!r.err && m->purpose > PROTO_PURPOSE_PAIR)
+		r.err = -EINVAL;
+	skip_tlvs(&r);
+	return rfinish(&r);
+}
+
 int proto_close_retry_secs(uint16_t reason)
 {
 	switch (reason) {

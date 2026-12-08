@@ -50,6 +50,8 @@ Unknown message types are skipped by length. Receivers must never read past `len
 | 0x0006 | PAIRING_REQUIRED | PC to phone |
 | 0x0007 | PAIRED | PC to phone |
 | 0x0008 | CONNECT_PENDING | PC to phone |
+| 0x0009 | INTENT | PC to device (when the PC opened the connection) |
+| 0x000a | ACCEPT | device to PC (a pairing the device's user accepted) |
 | 0x0010 | RECONFIGURE | PC to phone |
 | 0x0011 | RECONFIGURE_ACK | phone to PC |
 | 0x0012 | DISPLAY_CHANGED | phone to PC |
@@ -98,6 +100,7 @@ extension TLVs (`u16 type, u16 length, value`); unknown TLVs are skipped, which 
 
 **REJECT**: `u16 reason` (1 no common version, 2 not authorised, 3 busy, 4 unsupported display, 5 pairing denied, 6 pairing timed out, 7 not paired: pair first, 8 the PC's user refused the connection, 9 the PC's user did not answer in time), `string text`.
 **PAIRED**: empty. Answer to a HELLO with purpose 1: the PC's user accepted and the PC stored the phone's key; the phone stores the PC's key too and the connection ends.
+**INTENT**: `u8 purpose` (0 connect, 1 pair), `string name` (the PC's name, for the device's screen). Sent by the PC when **it** opened the connection (to a device it found on the network): see 2.3b. **ACCEPT**: empty, device to PC: the device's user accepted the pairing.
 **CONNECT_PENDING**: empty. Answer to a HELLO with purpose 0 from a paired key: the PC is asking its user to accept this connection (so the phone can show "waiting for the PC"); SETUP or REJECT follows.
 **READY**: empty. The phone has opened its UDP socket and configured its decoder; the PC then starts video with an IDR.
 
@@ -148,6 +151,25 @@ discovery from the PC side, the phone's user is asked in the same way).
 
 The phone also refuses to connect to a PC whose key it has not paired (it is told which key the handshake proved). `pdispd -P accept` is for
 development: it pairs and accepts without asking, and logs a warning. `-P deny` refuses unknown devices.
+
+### 2.3b When the PC starts the connection
+
+A device that has discovery on announces itself over mDNS (`_pdisp-device._tcp`, with its key fingerprint) and listens on the announced TCP port while its app is open. The PC
+finds it, and its user can start a pairing or a connection from the PC. Who opens the TCP connection decides the roles of the **handshake** (the PC is the initiator
+here, the device the responder); the roles of the **video** do not change: the PC encodes and sends, the device decodes. Both users are asked every time: the one who
+started it by starting it, the other by a dialog.
+
+    PC starts a PAIR                                       PC starts a CONNECT
+    TCP connect to the device, HANDSHAKE x3 (PC initiates)  same
+    INTENT {pair, PC name}                                  INTENT {connect, PC name}
+    device's screen: the code, Pair / Refuse                the device has this PC's key paired, else REJECT 7 (and the PC
+    device's user accepts: ACCEPT (refuses: REJECT 5)       is told to pair first)
+    PC's user confirms the same code (a dialog)             device's screen: Connect / Refuse; no answer in time: REJECT 9
+    PAIRED (the PC stored the key); the device stores       device's user accepts: HELLO, and from here as in 2.3a: the PC
+    the PC's key; the connection ends                       answers SETUP (no question to the PC's user: it started this)
+
+The PC refuses to start a CONNECT to a key it has not paired (it does not ask the device). A device that already streams answers REJECT 3 (busy).
+The device's answer comes from its user, so a locked device or one whose app is not open is not reachable: it is not listening, and it is not announcing.
 
 ### 2.3a Session establishment
 
