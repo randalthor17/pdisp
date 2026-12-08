@@ -108,6 +108,18 @@ wait_state '.session == null and .monitor == null' 10 || fail "disconnect did no
 wait "$vpid" 2>/dev/null; vpid=; kill "$cpid" 2>/dev/null; wait "$cpid" 2>/dev/null; cpid=
 echo "ok 6: disconnect removed the session and the monitor"
 
+# 6b. the discovery switch works at once, and is saved; the USB switch is refused by a daemon that does not use USB
+state | jq -e '.config.discovery == true' >/dev/null || fail "discovery should start on: $(state)"
+C set discovery off | jq -e '.ok == true' >/dev/null || fail "set discovery off failed"
+wait_state '.config.discovery == false' 5 || fail "discovery did not switch off: $(state)"
+grep -q "no longer announcing" "$art/daemon.log" || fail "the daemon did not stop announcing"
+grep -q '^discovery=0$' "$art/pc/pdispd.conf" || fail "the discovery switch was not saved"
+C set discovery on | jq -e '.ok == true' >/dev/null || fail "set discovery on failed"
+wait_state '.config.discovery == true' 5 || fail "discovery did not switch on again: $(state)"
+C set discovery maybe | jq -e '.ok == false' >/dev/null || fail "a value that is not on or off was accepted"
+C set usb off | jq -e '.ok == false and (.error | test("not started with -u"))' >/dev/null || fail "usb off on a daemon without -u should be refused: $(C set usb off)"
+echo "ok 6b: discovery switches at once and is saved; usb is refused without -u"
+
 # 7. revoking
 fp=$(C devices | jq -r '.devices[0].fingerprint')
 C remove "$(echo "$fp" | cut -c1-9)" | jq -e '.removed == 1' >/dev/null || fail "remove did not remove the device"

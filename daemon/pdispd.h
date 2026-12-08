@@ -194,7 +194,10 @@ struct pdispd {
 	char ks_path[1100];
 	char conf_path[1100]; /* the settings file a client can change; read at start */
 
-	struct ctl_state cs;	   /* the state a GUI shows, kept up to date by the streaming loop */
+	struct ctl_state cs;	 /* the state a GUI shows, kept up to date by the streaming loop */
+	atomic_int discovery_on; /* announce this PC on the network (mDNS); a client can switch it at run time */
+	atomic_int usb_on; /* look for USB cables (only meaningful when started with -u); a client can switch it at run
+			      time */
 	atomic_int disconnect_req; /* a client asked to end the session (set by the control thread, taken by the session
 				      loop) */
 	bool grace_active;	   /* the monitor is being kept for a lost device */
@@ -264,6 +267,7 @@ void handle_input(struct pdispd *x, const uint8_t *payload, size_t len, int ufd,
 
 /* ---- pdispd_control.c: what the control socket shows and does */
 void ctl_publish(struct pdispd *x);
+void discovery_apply(struct pdispd *x); /* start or stop the mDNS announcement to match the discovery switch (pdispd_session.c) */
 void ctl_set_usb_state(struct pdispd *x, const char *s);
 void ctl_session_numbers(struct pdispd *x, uint64_t now);
 void ctl_session_begin(struct pdispd *x, const char *device);

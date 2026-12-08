@@ -30,7 +30,10 @@ struct ctl_state {
 	bool grace; /* the monitor is kept for a device that was lost */
 	/* settings, as they are now (the ones a client may change: see set_config) */
 	unsigned refresh_cap_hz, bitrate_kbps, max_bitrate_kbps, grace_secs, refine_frames, coded_scale_percent;
-	char codecs[16]; /* the codecs a session may use: "hevc,h264", "hevc" or "h264" */
+	char codecs[16];  /* the codecs a session may use: "hevc,h264", "hevc" or "h264" */
+	bool discovery;	  /* the PC announces itself on the network */
+	bool usb_enabled; /* the daemon looks for USB cables (false also when it was not started with -u) */
+	bool usb_capable; /* it was started with -u, so the USB switch means something */
 };
 
 struct control_ops {

@@ -288,6 +288,7 @@ int acquire_peer(struct pdispd *x, struct conn *c, uint64_t deadline_us)
 			      and the network are both watched when both are on */
 			if (pdispd_stop)
 				return -ECANCELED;
+			discovery_apply(x);
 			if (atomic_exchange(&x->disconnect_req, 0))
 				return -ECONNABORTED; /* a client asked to remove the monitor that is waiting for a lost
 							 device */
@@ -313,7 +314,14 @@ int acquire_peer(struct pdispd *x, struct conn *c, uint64_t deadline_us)
 			} else {
 				service_display(x);
 			}
-			if (x->C.usb) {
+			if (x->C.usb && !atomic_load(&x->usb_on)) {
+				ctl_set_usb_state(x, "off"); /* switched off: no cable is looked for */
+				if (x->lfd < 0)
+					poll(NULL, 0,
+					     200); /* a cable is all this daemon serves: nothing else to wait on */
+			} else if (x->C.usb) {
+				if (!strcmp(x->cs.usb_state, "off"))
+					ctl_set_usb_state(x, "waiting"); /* just switched on */
 				int rd, wr;
 				int e = usblink_open(x->lfd >= 0 ? 300 : 500, x->C.usb_vid,
 						     (const volatile int *)&pdispd_stop, &c->link, &rd, &wr);
@@ -1061,6 +1069,51 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 	return end;
 }
 
+/* The mDNS announcement follows the discovery switch (a client can flip it at run time): started when it is on and the
+ * PC listens on the network, stopped when it goes off. Called from the loops that wait, so the change takes effect
+ * within a fraction of a second. */
+static void announce_start(struct pdispd *x)
+{
+	char host[64] = "", label[64] = "pdisp", inst[64], fp[IDENTITY_FINGERPRINT_LEN], fptxt[40];
+	gethostname(host, sizeof host - 1);
+	size_t j = 5;
+	for (const char *h = host; *h && j < sizeof label - 1; h++) { /* a DNS label: letters, digits and hyphens */
+		if (j == 5)
+			label[j++] = '-';
+		label[j++] = (*h >= 'A' && *h <= 'Z')				      ? *h + 32
+			     : ((*h >= 'a' && *h <= 'z') || (*h >= '0' && *h <= '9')) ? *h
+										      : '-';
+	}
+	label[j] = 0;
+	snprintf(inst, sizeof inst, "pdisp on %s", host[0] ? host : "this PC");
+	const char *txt[3] = {"v=1", NULL, NULL};
+	if (!x->C.insecure) {
+		identity_fingerprint(x->id.pub, fp);
+		snprintf(fptxt, sizeof fptxt, "fp=%s", fp);
+		txt[1] = fptxt;
+	}
+	struct mdns_svc ms;
+	mdns_svc_init(&ms, inst, label, (uint16_t)x->C.port, txt);
+	int me = mdns_start(&ms, &x->mdns);
+	if (me == 0)
+		LOG("announcing \"%s\" on the local network (mDNS)", inst);
+	else
+		LOG("not announcing on the local network: %s", strerror(-me));
+}
+
+void discovery_apply(struct pdispd *x)
+{
+	const bool want = x->lfd >= 0 && !x->C.no_mdns && atomic_load(&x->discovery_on);
+	if (want && !x->mdns) {
+		announce_start(x);
+	} else if (!want && x->mdns) {
+		mdns_stop(x->mdns);
+		x->mdns = NULL;
+		LOG("no longer announcing on the local network");
+		ctl_publish(x);
+	}
+}
+
 int run_session(struct pdispd *x, double run_secs)
 {
 	pdispd_t_start = net_now_us();
@@ -1094,34 +1147,7 @@ int run_session(struct pdispd *x, double run_secs)
 			return 1;
 		}
 		LOG("listening on port %u", x->C.port);
-		if (!x->C.no_mdns) {
-			char host[64] = "", label[64] = "pdisp", inst[64], fp[IDENTITY_FINGERPRINT_LEN], fptxt[40];
-			gethostname(host, sizeof host - 1);
-			size_t j = 5;
-			for (const char *h = host; *h && j < sizeof label - 1;
-			     h++) { /* a DNS label: letters, digits and hyphens */
-				if (j == 5)
-					label[j++] = '-';
-				label[j++] = (*h >= 'A' && *h <= 'Z')				      ? *h + 32
-					     : ((*h >= 'a' && *h <= 'z') || (*h >= '0' && *h <= '9')) ? *h
-												      : '-';
-			}
-			label[j] = 0;
-			snprintf(inst, sizeof inst, "pdisp on %s", host[0] ? host : "this PC");
-			const char *txt[3] = {"v=1", NULL, NULL};
-			if (!x->C.insecure) {
-				identity_fingerprint(x->id.pub, fp);
-				snprintf(fptxt, sizeof fptxt, "fp=%s", fp);
-				txt[1] = fptxt;
-			}
-			struct mdns_svc ms;
-			mdns_svc_init(&ms, inst, label, (uint16_t)x->C.port, txt);
-			int me = mdns_start(&ms, &x->mdns);
-			if (me == 0)
-				LOG("announcing \"%s\" on the local network (mDNS)", inst);
-			else
-				LOG("not announcing on the local network: %s", strerror(-me));
-		}
+		discovery_apply(x);
 	} else {
 		LOG("waiting for a tablet on USB");
 	}

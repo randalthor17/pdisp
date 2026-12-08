@@ -23,6 +23,14 @@ void conf_load(struct pdispd *x)
 			continue;
 		}
 		unsigned v = (unsigned)strtoul(val, NULL, 10);
+		if (!strcmp(line, "discovery")) {
+			atomic_store(&x->discovery_on, v != 0);
+			continue;
+		}
+		if (!strcmp(line, "usb")) {
+			atomic_store(&x->usb_on, v != 0);
+			continue;
+		}
 		if (!strcmp(line, "refresh_cap_hz") && !(x->cli_set & CONF_R) && (v == 0 || (v >= 24 && v <= 480)))
 			x->C.max_hz_mhz = v * 1000;
 		else if (!strcmp(line, "bitrate_kbps") && !(x->cli_set & CONF_B) && v >= 1000 && v <= 200000)
@@ -52,11 +60,11 @@ int conf_save(struct pdispd *x)
 	if (!f)
 		return -errno;
 	fprintf(f,
-		"# written by pdisp: settings changed through the control "
-		"socket\nrefresh_cap_hz=%u\nbitrate_kbps=%u\nmax_bitrate_kbps=%u\ngrace_secs=%u\nrefine_frames=%"
-		"u\ncodecs=%s\ncoded_scale_percent=%u\n",
+		"# written by pdisp: settings changed through the control socket\n"
+		"refresh_cap_hz=%u\nbitrate_kbps=%u\nmax_bitrate_kbps=%u\ngrace_secs=%u\nrefine_frames=%u\n"
+		"codecs=%s\ncoded_scale_percent=%u\ndiscovery=%d\nusb=%d\n",
 		x->C.max_hz_mhz / 1000, x->C.bitrate, x->C.max_bitrate, x->C.grace_secs, x->C.refine_frames,
-		codecs_text, x->C.coded_percent);
+		codecs_text, x->C.coded_percent, atomic_load(&x->discovery_on) != 0, atomic_load(&x->usb_on) != 0);
 	if (fclose(f) != 0 || rename(tmp, x->conf_path) != 0)
 		return -errno;
 	return 0;
@@ -75,6 +83,31 @@ int op_set_config(void *user, const char *key, const char *value, char *err, siz
 		if (conf_save(x) != 0)
 			LOG("cannot save the settings to %s", x->conf_path);
 		LOG("setting codecs = %s (from a client; used from the next session on)", value);
+		ctl_publish(x);
+		return 0;
+	}
+	if (!strcmp(key, "discovery") || !strcmp(key, "usb")) { /* the two switches: on or off, effective at once */
+		int on = !strcmp(value, "on") || !strcmp(value, "1") || !strcmp(value, "true");
+		if (!on && strcmp(value, "off") && strcmp(value, "0") && strcmp(value, "false")) {
+			snprintf(err, errcap, "%s must be on or off", key);
+			return -EINVAL;
+		}
+		if (!strcmp(key, "usb")) {
+			if (!x->C.usb) {
+				snprintf(err, errcap, "this daemon was not started with -u: it does not use USB");
+				return -EINVAL;
+			}
+			atomic_store(&x->usb_on, on);
+		} else {
+			if (x->C.no_mdns) {
+				snprintf(err, errcap, "this daemon was started with -M: it never announces itself");
+				return -EINVAL;
+			}
+			atomic_store(&x->discovery_on, on);
+		}
+		if (conf_save(x) != 0)
+			LOG("cannot save the settings to %s", x->conf_path);
+		LOG("setting %s = %s (from a client; effective at once)", key, on ? "on" : "off");
 		ctl_publish(x);
 		return 0;
 	}

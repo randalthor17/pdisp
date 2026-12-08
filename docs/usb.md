@@ -34,6 +34,7 @@ Not tested: other vendors, RNDIS/tethering and MIDI modes, USB hubs and docks, A
 - **The device stays open after a pull.** The app's thread blocked in the accessory driver's read kept `/dev/usb_accessory` open, and
   Android's USB service then logged `could not open /dev/usb_accessory` and ignored every later request to switch, whatever mode the user
   picked. Fixed: the app closes the descriptor and interrupts the blocked read (a signal; `proto/usbmux.c`).
+- **The USB switch.** `pdisp set usb off` (or the GUI's Settings) stops the daemon looking for cables and switching devices at once, and `usb on` starts again; a running session goes on. It is saved, so an off survives a restart even though `-u` is still on the command line (`-u` says the daemon may use USB, the switch says whether it does).
 - **Repeated switch requests.** The switch takes about a second; each new request restarts it, so polling every half second never
   finished. The daemon now waits 5 s between requests.
 - **Leaving the app ends the session on purpose.** Opening a system screen on top of the app (the USB mode chooser) stops the app's

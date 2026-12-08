@@ -3,7 +3,10 @@
 
 void ctl_publish(struct pdispd *x)
 {
-	x->cs.usb = x->C.usb;
+	x->cs.usb = x->C.usb && atomic_load(&x->usb_on);
+	x->cs.usb_enabled = x->cs.usb;
+	x->cs.usb_capable = x->C.usb;
+	x->cs.discovery = x->lfd >= 0 && !x->C.no_mdns && atomic_load(&x->discovery_on);
 	x->cs.net = x->lfd >= 0;
 	x->cs.port = x->C.port;
 	x->cs.monitor = x->D.vd != NULL;
@@ -24,7 +27,7 @@ void ctl_publish(struct pdispd *x)
 
 void ctl_set_usb_state(struct pdispd *x, const char *s)
 {
-	snprintf(x->cs.usb_state, sizeof x->cs.usb_state, "%s", x->C.usb ? s : "off");
+	snprintf(x->cs.usb_state, sizeof x->cs.usb_state, "%s", x->C.usb && atomic_load(&x->usb_on) ? s : "off");
 	ctl_publish(x);
 }
 

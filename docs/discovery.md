@@ -12,7 +12,7 @@ a small responder of its own (`daemon/mdns.c`); avahi or systemd-resolved can ru
 | TXT | `v=1`, `fp=<the PC's key fingerprint>` (not secret: the pairing dialog shows the same) |
 
 - It announces when the daemon starts listening on the network, every 60 s, and says goodbye (TTL 0) when it stops. It answers queries on every IPv4 network with multicast
-  (re-scanned every 5 s, so Wi-Fi coming up later is picked up). `-M` turns it off.
+  (re-scanned every 5 s, so Wi-Fi coming up later is picked up). `-M` turns it off for good; the **discovery switch** (`pdisp set discovery off`, or the GUI's Settings) turns it off and on again at run time, saved, with no restart and without ending a running session.
 - It never queries or probes, so a clash of host names is not detected. The host label starts with `pdisp-` to avoid the machine's own name.
 - **Firewall:** queries from the phone come in on UDP 5353. The NixOS module opens it with `openFirewall`; elsewhere open UDP 5353 as well as the port.
 - **App:** while the PC list is showing, the app browses `_pdisp._tcp` (Android's NsdManager). A PC not in the list yet appears under "Found on your network";
