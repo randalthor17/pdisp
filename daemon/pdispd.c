@@ -12,8 +12,8 @@
 volatile sig_atomic_t pdispd_stop;
 static void on_signal(int sig)
 {
-	(void)sig;
-	pdispd_stop = 1;
+	pdispd_stop = sig; /* which signal: Ctrl-C ends the session for good, SIGTERM (a service stop or restart) may be
+			      followed by a start */
 }
 
 uint64_t pdispd_t_start;

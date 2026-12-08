@@ -206,6 +206,7 @@ enum { PAIR_ASK, PAIR_ACCEPT, PAIR_DENY };
 enum end_reason {
 	END_STOP,     /* the daemon is shutting down */
 	END_USER,     /* the phone disconnected on purpose */
+	END_PC_USER,  /* the user chose Disconnect on the PC (the control socket): the phone is told it is final */
 	END_LOCK,     /* the phone's screen locked */
 	END_LINK,     /* the link failed: the phone may come back */
 	END_REJECTED, /* nobody was served (refused, failed setup): the monitor, if there is one, is as it was */

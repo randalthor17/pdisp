@@ -648,7 +648,7 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 		x->D.iv_pass_start_us = now;
 		if (atomic_exchange(&x->disconnect_req, 0)) {
 			LOG("a client asked to end the session");
-			end = END_USER;
+			end = END_PC_USER;
 			break;
 		}
 		if (now - last_pub >= 1000000) {
@@ -750,7 +750,9 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 						proto_close_decode(payload, plen, &cl) == 0 ? cl.reason : 0;
 					LOG("the phone closed the session (%s)", why_closed == 1   ? "its screen locked"
 										 : why_closed == 3 ? "error"
-												   : "on purpose");
+										 : why_closed == PROTO_CLOSE_USER
+											 ? "the user chose Disconnect"
+											 : "it left the app");
 					end = why_closed == 1 ? END_LOCK : why_closed == 3 ? END_LINK : END_USER;
 					done = 1;
 					break;
@@ -1020,10 +1022,20 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 	       (unsigned long long)x->D.reconfigs, (unsigned long long)x->D.pongs, (unsigned long long)x->D.auth_drops,
 	       x->touch_events_applied);
 	fflush(stdout);
-	if (end == END_STOP) { /* tell the phone we are going away on purpose */
-		uint8_t cb[64];
+	if (end == END_STOP || end == END_PC_USER) { /* tell the phone why, so it knows whether to come back */
+		uint8_t cb[256];
 		struct proto_close cl;
 		memset(&cl, 0, sizeof cl);
+		if (end == END_PC_USER) { /* Disconnect on the PC: final */
+			cl.reason = PROTO_CLOSE_USER;
+			snprintf(cl.text, sizeof cl.text, "the PC ended the session");
+		} else if (pdispd_stop == SIGINT) { /* Ctrl-C by hand: final */
+			cl.reason = PROTO_CLOSE_USER;
+			snprintf(cl.text, sizeof cl.text, "the PC was stopped");
+		} else { /* SIGTERM: a stop and a restart look the same, so the phone retries for a while */
+			cl.reason = PROTO_CLOSE_GOING_AWAY;
+			snprintf(cl.text, sizeof cl.text, "the PC is shutting down");
+		}
 		int cn = proto_close_encode(&cl, cb, sizeof cb);
 		if (cn > 0)
 			net_ctl_send(ctl, PROTO_CTL_CLOSE, cb, (size_t)cn);
