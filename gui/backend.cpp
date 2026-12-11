@@ -124,9 +124,12 @@ void Backend::send(const QJsonObject &obj)
 	m_sock.write(QJsonDocument(obj).toJson(QJsonDocument::Compact) + '\n');
 }
 
-void Backend::disconnectDevice()
+void Backend::disconnectDevice(int id)
 {
-	send({{"cmd", "disconnect"}});
+	if (id < 0)
+		send({{"cmd", "disconnect"}});
+	else
+		send({{"cmd", "disconnect"}, {"id", id}});
 }
 void Backend::answerPairing(int id, const QString &answer)
 {

@@ -35,11 +35,17 @@ int op_initiate(void *user, const char *address, int purpose, char *err, size_t 
 		snprintf(err, errcap, "this daemon runs without security (-I): it cannot pair or connect to a device");
 		return -EINVAL;
 	}
-	bool any_session = false; /* a device is connected: one at a time, until the daemon serves several */
+	unsigned running = 0,
+		 room = x->C.max_devices ? x->C.max_devices : 1; /* devices served now, and how many may be */
+	pthread_mutex_lock(&x->root->cs_mu);
 	for (int i = 0; i < CTL_MAX_SESSIONS; i++)
-		any_session = any_session || (x->root->cs.sess[i].used && x->root->cs.sess[i].session);
-	if (any_session) {
-		snprintf(err, errcap, "a device is connected: disconnect it first (one at a time)");
+		running += x->root->cs.sess[i].used && x->root->cs.sess[i].session;
+	pthread_mutex_unlock(&x->root->cs_mu);
+	if (running >= room) {
+		snprintf(err, errcap,
+			 room > 1 ? "this PC serves %u devices already: disconnect one first"
+				  : "a device is connected: disconnect it first (one at a time)",
+			 room);
 		return -EBUSY;
 	}
 	pthread_mutex_lock(&x->root->initiate_mu);

@@ -64,7 +64,7 @@ class Backend : public QObject
 		return m_iconFont;
 	}
 
-	Q_INVOKABLE void disconnectDevice();
+	Q_INVOKABLE void disconnectDevice(int id = -1);		       // -1: every session
 	Q_INVOKABLE void answerPairing(int id, const QString &answer); // "always", "once" or "deny"
 	Q_INVOKABLE void refreshDevices();
 	Q_INVOKABLE void refreshNearby();
