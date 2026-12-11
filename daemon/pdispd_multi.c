@@ -101,6 +101,7 @@ static void *session_main(void *arg)
 {
 	struct start *st = arg;
 	struct pdispd *x = st->x;
+	snprintf(pdispd_log_tag, sizeof pdispd_log_tag, "#%d", x->slot + 1);
 	struct conn c = st->c;
 	double run_secs = st->run_secs;
 	free(st);

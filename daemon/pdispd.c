@@ -9,6 +9,8 @@
  */
 #include "pdispd.h"
 
+#include <stdarg.h>
+
 volatile sig_atomic_t pdispd_stop;
 static void on_signal(int sig)
 {
@@ -17,6 +19,27 @@ static void on_signal(int sig)
 }
 
 uint64_t pdispd_t_start;
+
+__thread char pdispd_log_tag[48];
+
+void pdispd_log(const char *fmt, ...)
+{
+	char line[1024];
+	int n = snprintf(line, sizeof line, "[%8.3f] ", (net_now_us() - pdispd_t_start) / 1e6);
+	if (pdispd_log_tag[0] && n > 0 && (size_t)n < sizeof line)
+		n += snprintf(line + n, sizeof line - (size_t)n, "%s: ", pdispd_log_tag);
+	va_list ap;
+	va_start(ap, fmt);
+	if (n > 0 && (size_t)n < sizeof line)
+		n += vsnprintf(line + n, sizeof line - (size_t)n, fmt, ap);
+	va_end(ap);
+	if (n < 0)
+		return;
+	if ((size_t)n > sizeof line - 2)
+		n = (int)sizeof line - 2;
+	line[n++] = '\n';
+	(void)!write(2, line, (size_t)n);
+}
 
 static void pdispd_init(struct pdispd *x)
 {

@@ -47,12 +47,11 @@
 extern volatile sig_atomic_t pdispd_stop; /* set by SIGINT and SIGTERM */
 extern uint64_t pdispd_t_start;		  /* the log's time origin */
 
-#define LOG(...)                                                                                                       \
-	do {                                                                                                           \
-		fprintf(stderr, "[%8.3f] ", (net_now_us() - pdispd_t_start) / 1e6);                                    \
-		fprintf(stderr, __VA_ARGS__);                                                                          \
-		fputc('\n', stderr);                                                                                   \
-	} while (0)
+/* One log line, written in one piece (sessions run in threads). A session thread's lines carry its tag ("#2 SM-X510").
+ */
+extern __thread char pdispd_log_tag[48];
+void pdispd_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+#define LOG(...) pdispd_log(__VA_ARGS__)
 
 /* ---- configuration from the command line */
 
@@ -330,7 +329,7 @@ void ctl_set_usb_state(struct pdispd *x, const char *s);
 void ctl_session_numbers(struct pdispd *x, uint64_t now);
 void ctl_session_begin(struct pdispd *x, const char *device);
 void ctl_session_end(struct pdispd *x);
-void op_disconnect(void *user);
+void op_disconnect(void *user, int id);
 int op_devices(void *user, struct jw *w);
 int op_remove_device(void *user, const char *prefix);
 

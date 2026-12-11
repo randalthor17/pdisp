@@ -249,7 +249,7 @@ static void handle_line(struct client *c, const char *line)
 		reply(c, &req, cmd, true, NULL, NULL);
 	} else if (!strcmp(cmd, "disconnect")) {
 		if (G.ops.disconnect)
-			G.ops.disconnect(G.ops.user);
+			G.ops.disconnect(G.ops.user, (int)json_get_int(&req, "id", -1)); /* -1: every session */
 		reply(c, &req, cmd, true, NULL, NULL);
 	} else if (!strcmp(cmd, "pair_answer")) {
 		long long id = json_get_int(&req, "id", -1);

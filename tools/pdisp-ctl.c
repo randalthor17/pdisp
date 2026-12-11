@@ -157,6 +157,8 @@ int ctl_main(int argc, char **argv)
 	else if ((!strcmp(cmd, "pair-device") || !strcmp(cmd, "connect-device")) && a + 1 < argc)
 		snprintf(req, sizeof req, "{\"cmd\":\"%s\",\"address\":\"%s\",\"req\":\"1\"}",
 			 !strcmp(cmd, "pair-device") ? "pair_device" : "connect_device", argv[a + 1]);
+	else if (!strcmp(cmd, "disconnect") && a + 1 < argc)
+		snprintf(req, sizeof req, "{\"cmd\":\"disconnect\",\"id\":%d,\"req\":\"1\"}", atoi(argv[a + 1]));
 	else if (!strcmp(cmd, "disconnect"))
 		snprintf(req, sizeof req, "{\"cmd\":\"disconnect\",\"req\":\"1\"}");
 	else if (!strcmp(cmd, "remove") && a + 1 < argc)

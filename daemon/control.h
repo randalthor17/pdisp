@@ -49,7 +49,7 @@ struct ctl_state {
 };
 
 struct control_ops {
-	void (*disconnect)(void *user);			      /* end the session now, remove the monitor */
+	void (*disconnect)(void *user, int id);		      /* end the session now, remove the monitor */
 	int (*devices)(void *user, struct jw *w);	      /* append "devices":[{fingerprint,name}] to the reply */
 	int (*remove_device)(void *user, const char *prefix); /* number removed, or a negative errno */
 	/* change one setting and keep it for the next start; 0 or a negative errno with the reason in err */

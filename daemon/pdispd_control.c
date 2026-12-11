@@ -79,6 +79,8 @@ void ctl_session_begin(struct pdispd *x, const char *device)
 	snprintf(me->transport, sizeof me->transport, "%s", x->usb_conn ? "usb" : "network");
 	snprintf(me->codec, sizeof me->codec, "%s", codec_name(x->D.codec));
 	me->session = true;
+	if (x->root != x) /* a session thread: its lines say whose they are */
+		snprintf(pdispd_log_tag, sizeof pdispd_log_tag, "#%d %.30s", x->slot + 1, device);
 	pthread_mutex_unlock(&x->root->cs_mu);
 	x->session_start_us = x->pub_us = net_now_us();
 	x->pub_frames = x->D.frames_encoded;
@@ -97,15 +99,18 @@ void ctl_session_end(struct pdispd *x)
 
 static void ask_disconnect(struct pdispd *s, void *arg)
 {
-	(void)arg;
-	atomic_store(&s->disconnect_req, 1);
+	int id = *(const int *)arg;
+	if (id < 0 || id == s->slot)
+		atomic_store(&s->disconnect_req, 1);
 }
 
-void op_disconnect(void *user)
+/* id: the entry of `sessions` to end, or -1 for all of them */
+void op_disconnect(void *user, int id)
 {
 	struct pdispd *x = user;
-	atomic_store(&x->disconnect_req, 1);
-	multi_each(x->root, ask_disconnect, NULL);
+	if (id < 0 || id == x->slot)
+		atomic_store(&x->disconnect_req, 1);
+	multi_each(x->root, ask_disconnect, &id);
 }
 
 static void op_visit(const struct keystore_entry *e, void *user)
