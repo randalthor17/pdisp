@@ -257,6 +257,8 @@ enum end_reason {
 	END_PC_USER,  /* the user chose Disconnect on the PC (the control socket): the phone is told it is final */
 	END_LOCK,     /* the phone's screen locked */
 	END_LINK,     /* the link failed: the phone may come back */
+	END_PAIRED,   /* a device was paired (no session): like END_REJECTED, but not a refusal; -S goes on waiting for
+			 the session */
 	END_REJECTED, /* nobody was served (refused, failed setup): the monitor, if there is one, is as it was */
 	END_FATAL,    /* the daemon cannot go on */
 };

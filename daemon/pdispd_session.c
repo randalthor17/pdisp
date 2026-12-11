@@ -518,7 +518,7 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 			reject(ctl, 2, "pairing needs the secure protocol");
 		else
 			pair_device(x, ctl, &c->dev, x->ks_path);
-		return END_REJECTED; /* nobody was served: a monitor kept for a lost device is as it was */
+		return END_PAIRED; /* nobody was served: a monitor kept for a lost device is as it was */
 	}
 	if (!x->C.insecure && !c->consented &&
 	    !authorize_connect(x, ctl, &c->dev, x->ks_path)) /* consented: the PC's user started it */
@@ -1306,6 +1306,12 @@ int run_session(struct pdispd *x, double run_secs)
 		}
 		if (end == END_STOP)
 			break;
+		if (end == END_PAIRED) { /* pairing is not the session -S and -o wait for, except that -o ends the
+					    daemon after any connection */
+			if (x->C.once)
+				break;
+			continue;
+		}
 		if (end == END_REJECTED) {
 			if (single)
 				break;

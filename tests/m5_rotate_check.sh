@@ -54,7 +54,7 @@ adb shell input text "$hostip"; sleep 1; adb shell input keyevent KEYCODE_ENTER;
 # adding a PC pairs it (docs/protocol.md 2.3); the daemon runs with -P accept, so no one has to answer. Then the connection is a second step: its Connect button
 i=0; while [ $i -lt 60 ] && ! grep -q "paired '" "$dlog"; do sleep 0.5; i=$((i + 1)); done
 grep -q "paired '" "$dlog" || fail "the device did not pair"
-sleep 2; for i in $(seq 1 10); do tap_text Connect && break; sleep 1; done
+sleep 2; for i in $(seq 1 10); do tap_text Connect && break; [ $i = 3 ] && adb shell input swipe 1000 800 1000 150 300; sleep 1; done # (scrolled once: on a small screen in landscape the PC's card is below the fold)
 # a cable-attached device first tries USB for 10 s, and a loaded machine slows the rest: allow a minute
 i=0; while [ $i -lt 120 ] && ! grep -q "streaming to" "$dlog"; do sleep 0.5; i=$((i + 1)); done
 grep -q "streaming to" "$dlog" || fail "the device never connected"

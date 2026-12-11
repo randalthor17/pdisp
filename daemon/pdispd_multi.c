@@ -121,7 +121,7 @@ static void *session_main(void *arg)
 			deadline = net_now_us() + (uint64_t)x->C.grace_secs * 1000000;
 			LOG("lost the phone: keeping the virtual output for %u s in case it comes back",
 			    x->C.grace_secs);
-		} else if (!(end == END_REJECTED && keep && deadline)) {
+		} else if (!((end == END_REJECTED || end == END_PAIRED) && keep && deadline)) {
 			break; /* on purpose, its screen locked, stopped or failed: the monitor goes now */
 		}
 		x->grace_active = true;
