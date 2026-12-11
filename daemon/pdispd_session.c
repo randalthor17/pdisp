@@ -362,25 +362,32 @@ int acquire_peer(struct pdispd *x, struct conn *c, uint64_t deadline_us)
 			}
 		}
 		net_ctl_init(&c->ctl, c->cfd);
-		if (x->usb_conn && x->lfd >= 0 && !x->C.insecure) {
-			/* A cable whose app is not running sends nothing: do not keep a network device waiting behind
-			 * it for the whole handshake timeout. */
-			bool alive = false, net_waiting = false;
-			for (int waited = 0; waited < 10000 && !alive && !net_waiting; waited += 200) {
+		if (x->usb_conn && !x->C.insecure) {
+			/* A cable whose app has not asked for anything sends nothing (the app talks over the cable only
+			 * when the user taps Pair or Connect over USB): wait for it as long as the cable is there, but
+			 * not in front of a network device or a connection the PC's user started. */
+			bool alive = false;
+			const char *why = NULL;
+			while (!alive && !why) {
 				if (pdispd_stop) {
 					conn_close(c);
 					return -ECANCELED;
 				}
+				discovery_apply(x);
 				struct pollfd pw[2] = {{.fd = c->cfd, .events = POLLIN},
 						       {.fd = x->lfd, .events = POLLIN}};
 				poll(pw, 2, 200);
 				service_display(x);
 				alive = pw[0].revents != 0;
-				net_waiting = (pw[1].revents & POLLIN) != 0;
+				if (pw[1].revents & POLLIN)
+					why = "a network device is waiting: leaving the silent USB peer";
+				else if (initiate_pending(x))
+					why = "a connection the PC started is waiting: leaving the silent USB peer";
+				else if (usblink_gone(c->link))
+					why = "the cable was unplugged";
 			}
 			if (!alive) {
-				LOG(net_waiting ? "a network device is waiting: leaving the silent USB peer"
-						: "a peer failed the handshake (no answer over USB): dropped");
+				LOG("%s", why);
 				conn_close(c);
 				continue;
 			}

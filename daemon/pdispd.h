@@ -270,6 +270,7 @@ struct conn {
 struct conn_box {
 	pthread_mutex_t mu;
 	bool full, usb;
+	struct sec_udp secudp;
 	struct conn c;
 };
 

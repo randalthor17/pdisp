@@ -52,6 +52,7 @@ static int wait_return(struct pdispd *x, struct conn *c, uint64_t deadline_us)
 		if (x->mb->full) {
 			*c = x->mb->c;
 			x->usb_conn = x->mb->usb;
+			x->secudp = x->mb->secudp;
 			x->mb->full = false;
 			pthread_mutex_unlock(&x->mb->mu);
 			return 1;
@@ -71,9 +72,10 @@ static void *session_main(void *arg)
 	for (;;) {
 		enum end_reason end = serve(x, &c, run_secs);
 		ctl_session_end(x);
-		if (x->usb_conn)
+		bool was_usb = x->usb_conn;
+		conn_close(&c); /* the cable is free only after this */
+		if (was_usb)
 			atomic_fetch_sub(&x->root->usb_sessions, 1);
-		conn_close(&c);
 		if (end == END_FATAL && x->exit_code)
 			x->root->exit_code = x->exit_code;
 		bool keep = x->D.vd && !pdispd_stop && !x->C.once && run_secs == 0;
@@ -137,6 +139,7 @@ static int dispatch(struct pdispd *root, struct conn *c, double run_secs)
 			pthread_mutex_lock(&back->mb->mu);
 			back->mb->c = *c;
 			back->mb->usb = root->usb_conn;
+			back->mb->secudp = root->secudp; /* the keys of the handshake just done */
 			back->mb->full = true;
 			pthread_mutex_unlock(&back->mb->mu);
 			if (root->usb_conn)
@@ -168,7 +171,6 @@ static int dispatch(struct pdispd *root, struct conn *c, double run_secs)
 			memset(&s->D, 0, sizeof s->D);
 			s->touchdev = NULL;
 			s->pendev = NULL;
-			memset(&s->secudp, 0, sizeof s->secudp);
 			s->lfd = -1; /* a session never accepts */
 			s->slot = free_slot;
 			s->root = root;
@@ -234,7 +236,11 @@ int run_multi(struct pdispd *x, double run_secs)
 		if (r == -ECANCELED)
 			break;
 		if (r == -ECONNABORTED)
-			continue; /* a Disconnect meant for the sessions */
+			continue;		   /* a Disconnect meant for the sessions */
+		if (r == -EBUSY || r == -ENODEV) { /* the cable is still being let go by a session, or went away */
+			nap_100ms();
+			continue;
+		}
 		if (r) {
 			exit_code = 1;
 			break;
