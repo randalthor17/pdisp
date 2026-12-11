@@ -37,10 +37,13 @@ int choose_mode(struct pdispd *x, const struct proto_hello *h, struct edid_param
 	ep->mm_height = (unsigned)(hh * 25.4 / dpi + 0.5);
 	memcpy(ep->pnp_id, "PDI", 4);
 	ep->product_code = 1;
-	ep->serial = x->C.serial;
+	ep->serial = x->C.serial + (unsigned)x->slot; /* each device's monitor is told apart by the compositor */
 	ep->year = 2026;
 	snprintf(ep->name, sizeof ep->name, "%s", x->C.name);
-	snprintf(ep->serial_text, sizeof ep->serial_text, "%s", x->C.serial_text);
+	if (x->slot) /* the first keeps the text the user knows (and maps the touchscreen by) */
+		snprintf(ep->serial_text, sizeof ep->serial_text, "%.11s%02d", x->C.serial_text, x->slot + 1);
+	else
+		snprintf(ep->serial_text, sizeof ep->serial_text, "%s", x->C.serial_text);
 	if (w % 8 || hh % 8) {
 		*why = "width and height must be multiples of 8";
 		return 4;
@@ -56,13 +59,28 @@ int choose_mode(struct pdispd *x, const struct proto_hello *h, struct edid_param
 int bring_up(struct pdispd *x, const struct edid_params *ep, const struct edid_timing *t, const uint8_t edid[EDID_SIZE])
 {
 	if (!x->D.vd) {
-		int card = x->C.card >= 0 ? x->C.card : vdisplay_find_free_device();
+		int card = x->C.card;
+		if (card < 0) { /* the first one nobody (in this daemon either) holds */
+			for (int i = 0; i < 32; i++) {
+				unsigned long long bit = 1ull << i;
+				if ((atomic_load(&x->root->cards_taken) & bit) || vdisplay_check_device(i) != 0)
+					continue;
+				if (!(atomic_fetch_or(&x->root->cards_taken, bit) & bit)) {
+					card = i;
+					break;
+				}
+			}
+		} else {
+			atomic_fetch_or(&x->root->cards_taken, 1ull << card);
+		}
 		if (card < 0)
 			return -ENODEV;
 		struct vdisplay_events ev = {.frame = on_frame, .brightness = on_brightness, .user = x};
 		int err = vdisplay_open(card, &ev, &x->D.vd);
-		if (err)
+		if (err) {
+			atomic_fetch_and(&x->root->cards_taken, ~(1ull << card));
 			return err;
+		}
 		if (x->brightness >= 0)
 			vdisplay_set_brightness(x->D.vd, (unsigned)x->brightness);
 		LOG("using evdi card%d", card);
@@ -214,6 +232,8 @@ void teardown_output(struct pdispd *x)
 	if (x->D.vd) {
 		vdisplay_close(x->D.vd);
 		x->D.vd = NULL;
+		if (x->D.card_index >= 0)
+			atomic_fetch_and(&x->root->cards_taken, ~(1ull << x->D.card_index));
 	}
 	x->D.streaming = false;
 	x->D.width = x->D.height = x->D.refresh_mhz = 0;

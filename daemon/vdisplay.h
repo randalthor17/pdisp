@@ -59,6 +59,8 @@ struct vdisplay_events {
 
 /* Number of the first free evdi card (/dev/dri/cardN), or -ENODEV if there is none. */
 int vdisplay_find_free_device(void);
+/* 0 when evdi card `i` exists and no other process has it, else -1. */
+int vdisplay_check_device(int i);
 
 /* Open evdi card `card` (from vdisplay_find_free_device). Returns 0 and a handle, or -errno. */
 int vdisplay_open(int card, const struct vdisplay_events *events, struct vdisplay **out);

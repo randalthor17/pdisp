@@ -61,6 +61,42 @@ static int wait_return(struct pdispd *x, struct conn *c, uint64_t deadline_us)
 	}
 }
 
+/* The datagrams of every network session arrive on one socket: this thread reads them and gives each to the session
+ * whose id is in the (clear) header, through that session's socketpair, with the sender's address in front. */
+static void *router_main(void *arg)
+{
+	struct pdispd *root = arg;
+	uint8_t b[sizeof(struct sockaddr_in) + 2400];
+	while (!atomic_load(&root->router_stop)) {
+		struct pollfd p = {.fd = root->shared_ufd, .events = POLLIN};
+		if (poll(&p, 1, 200) <= 0)
+			continue;
+		for (;;) {
+			struct sockaddr_in from;
+			socklen_t fl = sizeof from;
+			ssize_t n = recvfrom(root->shared_ufd, b + sizeof from, sizeof b - sizeof from, 0,
+					     (struct sockaddr *)&from, &fl);
+			if (n < 0)
+				break;
+			struct proto_pkt_hdr h;
+			if (n < PROTO_PKT_HDR_SIZE || proto_pkt_hdr_read(b + sizeof from, (size_t)n, &h) != 0)
+				continue;
+			memcpy(b, &from, sizeof from);
+			pthread_mutex_lock(&root->reg_mu);
+			for (int i = 0; i < CTL_MAX_SESSIONS; i++) {
+				struct pdispd *s = root->reg[i];
+				if (s && s->route_fd >= 0 && atomic_load(&s->route_id) == h.session_id) {
+					(void)!send(s->route_fd, b, sizeof from + (size_t)n,
+						    MSG_DONTWAIT | MSG_NOSIGNAL);
+					break;
+				}
+			}
+			pthread_mutex_unlock(&root->reg_mu);
+		}
+	}
+	return NULL;
+}
+
 static void *session_main(void *arg)
 {
 	struct start *st = arg;
@@ -71,6 +107,7 @@ static void *session_main(void *arg)
 	uint64_t deadline = 0;
 	for (;;) {
 		enum end_reason end = serve(x, &c, run_secs);
+		atomic_store(&x->route_id, 0);
 		ctl_session_end(x);
 		bool was_usb = x->usb_conn;
 		conn_close(&c); /* the cable is free only after this */
@@ -100,6 +137,10 @@ static void *session_main(void *arg)
 	pthread_mutex_lock(&x->root->reg_mu);
 	x->root->reg[x->slot] = NULL;
 	pthread_mutex_unlock(&x->root->reg_mu);
+	if (x->route_fd >= 0)
+		close(x->route_fd); /* the router no longer reaches them */
+	if (x->sess_fd >= 0)
+		close(x->sess_fd);
 	pthread_mutex_destroy(&x->mb->mu);
 	free(x->mb);
 	free(x);
@@ -180,8 +221,21 @@ static int dispatch(struct pdispd *root, struct conn *c, double run_secs)
 			atomic_store(&s->in_grace, 0);
 			atomic_store(&s->abandon, 0);
 			s->have_dev_pub = false;
+			s->route_fd = s->sess_fd = -1;
+			atomic_store(&s->route_id, 0);
+			if (root->shared_ufd >= 0) {
+				int sv[2];
+				if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, sv) == 0) {
+					s->route_fd = sv[0];
+					s->sess_fd = sv[1];
+				}
+			}
 			s->mb = calloc(1, sizeof *s->mb);
 			if (!s->mb) {
+				if (s->route_fd >= 0) {
+					close(s->route_fd);
+					close(s->sess_fd);
+				}
 				free(s);
 				free(st);
 				pthread_mutex_unlock(&root->reg_mu);
@@ -204,6 +258,10 @@ static int dispatch(struct pdispd *root, struct conn *c, double run_secs)
 				root->reg[free_slot] = NULL;
 				if (root->usb_conn)
 					atomic_fetch_sub(&root->usb_sessions, 1);
+				if (s->route_fd >= 0) {
+					close(s->route_fd);
+					close(s->sess_fd);
+				}
 				pthread_mutex_destroy(&s->mb->mu);
 				free(s->mb);
 				free(s);
@@ -230,6 +288,17 @@ int run_multi(struct pdispd *x, double run_secs)
 	ctl_set_usb_state(x, "waiting");
 	LOG("serving up to %u devices at once", x->C.max_devices);
 	int exit_code = 0;
+	pthread_t router;
+	bool have_router = false;
+	if (x->lfd >= 0) { /* the network sessions share the one datagram socket of the port */
+		x->shared_ufd = net_udp_bind(x->C.port);
+		if (x->shared_ufd < 0) {
+			fprintf(stderr, "cannot bind UDP port %u: %s\n", x->C.port, strerror(-x->shared_ufd));
+			x->shared_ufd = -1;
+			return 1;
+		}
+		have_router = pthread_create(&router, NULL, router_main, x) == 0;
+	}
 	for (;;) {
 		struct conn c;
 		int r = acquire_peer(x, &c, 0);
@@ -261,5 +330,11 @@ int run_multi(struct pdispd *x, double run_secs)
 	}
 	for (int i = 0; i < 100 && sessions_running(x); i++) /* they end on the stop flag */
 		nap_100ms();
+	atomic_store(&x->router_stop, 1);
+	if (have_router)
+		pthread_join(router, NULL);
+	if (x->shared_ufd >= 0)
+		close(x->shared_ufd);
+	x->shared_ufd = -1;
 	return x->exit_code ? x->exit_code : exit_code;
 }

@@ -37,6 +37,7 @@ The string is the virtual output's identity as niri names it: `PNP(<EDID manufac
 DVI-I-2, ...) that evdi assigns. The daemon prints the exact line when it creates the touchscreen. Notes:
 - niri's `touch { }` section applies to **all** touchscreens, so a PC that also has a physical touchscreen cannot use this.
 - niri applies the config live; no restart.
+- **Several devices at once (`pdispd -D N`):** the second device's monitor has serial text `PDISP0002` (the first keeps `PDISP0001`), and its devices are named `pdisp touchscreen 2` and `pdisp stylus 2`. niri has one `touch { map-to-output }` for every touchscreen, so with two devices every touch goes to the one output that line names: touching the second device acts on the first one's monitor. This is a niri limit; only a compositor with a mapping per device (see `-H` above) can do better.
 
 **Other compositors**: `pdispd -H COMMAND` runs a shell command when the touchscreen exists, with `PDISP_OUTPUT` (the connector name,
 read from sysfs), `PDISP_OUTPUT_ID` (the identity above), `PDISP_TOUCH_DEVICE` (the device name), `PDISP_WIDTH` and `PDISP_HEIGHT`.

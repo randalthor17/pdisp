@@ -208,9 +208,17 @@ struct pdispd {
 	atomic_int usb_sessions; /* sessions that arrived over the cable: the cable is looked for again when it is 0 */
 	atomic_int in_grace;	 /* (a session) its device was lost and its monitor waits for it */
 	atomic_int abandon;	 /* (a session) give up waiting for the lost device, the slot is needed */
-	struct conn_box *mb;	 /* (a session) where the main thread hands a returning device's connection */
-	int slot;		 /* the entry of cs.sess this session fills in (0 while the daemon serves one device) */
-	struct ctl_state cs;	 /* the state a GUI shows, kept up to date by the streaming loop */
+	int shared_ufd;		 /* (root, -D) the one datagram socket of the port; -1 when there is none */
+	atomic_ullong cards_taken; /* (root) evdi cards held by sessions: one process can open a card twice, so the
+				      daemon keeps count itself */
+	atomic_int router_stop;
+	int route_fd, sess_fd; /* (a session) the two ends of the socketpair the router forwards its datagrams through;
+				  -1 without one */
+	atomic_uint route_id;  /* (a session) the session id its datagrams carry, 0 while it has none */
+	bool routed;	       /* (a session) it reads its datagrams from sess_fd and sends them from shared_ufd */
+	struct conn_box *mb;   /* (a session) where the main thread hands a returning device's connection */
+	int slot;	       /* the entry of cs.sess this session fills in (0 while the daemon serves one device) */
+	struct ctl_state cs;   /* the state a GUI shows, kept up to date by the streaming loop */
 	atomic_int discovery_on; /* announce this PC on the network (mDNS); a client can switch it at run time */
 	atomic_int usb_on; /* look for USB cables (only meaningful when started with -u); a client can switch it at run
 			      time */
@@ -334,6 +342,7 @@ void on_frame(const struct vdisplay_frame *f, void *user);
 int reject(struct net_ctl *c, uint16_t reason, const char *text);
 void refuse_busy(struct pdispd *x);
 ssize_t udp_send(struct pdispd *x, int fd, const void *buf, size_t n, const struct sockaddr_in *peer);
+ssize_t udp_recv(struct pdispd *x, int fd, void *buf, size_t cap, struct sockaddr_in *from);
 void conn_init(struct conn *c);
 void conn_close(struct conn *c);
 void service_display(struct pdispd *x);

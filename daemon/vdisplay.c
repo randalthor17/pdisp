@@ -38,6 +38,11 @@ static uint64_t mono_ns(void)
 	return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
 }
 
+int vdisplay_check_device(int i)
+{
+	return evdi_check_device(i) == AVAILABLE ? 0 : -1;
+}
+
 int vdisplay_find_free_device(void)
 {
 	for (int i = 0; i < MAX_CARDS; i++)

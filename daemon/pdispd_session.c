@@ -231,6 +231,28 @@ void refuse_busy(struct pdispd *x)
 	net_ctl_close(&c);
 }
 
+/* A datagram from the phone: from the socket of the port, or, in -D mode, the message the router forwarded (the
+ * sender's address, then the datagram). */
+ssize_t udp_recv(struct pdispd *x, int fd, void *buf, size_t cap, struct sockaddr_in *from)
+{
+	if (!x->routed) {
+		socklen_t fl = sizeof *from;
+		return recvfrom(fd, buf, cap, 0, (struct sockaddr *)from, &fl);
+	}
+	uint8_t m[sizeof *from + 2400];
+	ssize_t n = recv(fd, m, sizeof m, 0);
+	if (n < (ssize_t)sizeof *from) {
+		errno = n < 0 ? errno : EAGAIN;
+		return -1;
+	}
+	memcpy(from, m, sizeof *from);
+	n -= (ssize_t)sizeof *from;
+	if ((size_t)n > cap)
+		n = (ssize_t)cap;
+	memcpy(buf, m + sizeof *from, (size_t)n);
+	return n;
+}
+
 /* a datagram to the phone: sendto() on the network, plain send() on the connected USB socket */
 ssize_t udp_send(struct pdispd *x, int fd, const void *buf, size_t n, const struct sockaddr_in *peer)
 {
@@ -579,14 +601,26 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 	x->D.dump_path = getenv("PDISP_DUMP_FRAME");
 
 	/* ---- SETUP */
-	x->D.session_id = (uint32_t)(net_now_us() * 2654435761u) ^ (uint32_t)getpid();
-	int ufd = c->ufd;
-	if (!x->usb_conn) {
+	x->D.session_id =
+		(uint32_t)(net_now_us() * 2654435761u) ^ (uint32_t)getpid() ^ ((uint32_t)x->slot * 0x9e3779b1u);
+	if (!x->D.session_id)
+		x->D.session_id = 1;
+	int ufd = c->ufd, sfd = c->ufd; /* where datagrams are read, and where they are sent from */
+	x->routed = !x->usb_conn && x->root->shared_ufd >= 0 && x->sess_fd >= 0;
+	if (x->routed) {
+		ufd = x->sess_fd;
+		sfd = x->root->shared_ufd;
+		uint8_t junk[2400];
+		while (recv(ufd, junk, sizeof junk, MSG_DONTWAIT) >= 0) /* what an earlier session left */
+			;
+		atomic_store(&x->route_id, x->D.session_id);
+	} else if (!x->usb_conn) {
 		ufd = net_udp_bind(x->C.port);
 		if (ufd < 0) {
 			LOG("cannot bind UDP port %u: %s", x->C.port, strerror(-ufd));
 			return END_REJECTED;
 		}
+		sfd = ufd;
 		c->ufd = ufd;
 	}
 	struct proto_setup su;
@@ -618,7 +652,8 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 			uint8_t b[2048];
 			struct sockaddr_in from;
 			socklen_t fl = sizeof from;
-			ssize_t n = recvfrom(ufd, b, sizeof b, 0, (struct sockaddr *)&from, &fl);
+			ssize_t n = udp_recv(x, ufd, b, sizeof b, &from);
+			(void)fl;
 			if (n > 0 && !x->C.insecure) {
 				int o = sec_udp_open(&x->secudp, b, (size_t)n);
 				n = o < 0 ? -1 : o;
@@ -675,7 +710,7 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 			end = END_STOP;
 			break;
 		}
-		x->D.send_fd = ufd;
+		x->D.send_fd = sfd;
 		x->D.send_peer = peer;
 		uint64_t now = net_now_us();
 		if (x->D.iv_pass_start_us && now - x->D.iv_pass_start_us > x->D.iv_loop_max_us)
@@ -726,7 +761,8 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 		for (;;) { /* feedback, time requests and other packets from the phone */
 			struct sockaddr_in from;
 			socklen_t fl = sizeof from;
-			ssize_t n = recvfrom(ufd, pkt, sizeof pkt, 0, (struct sockaddr *)&from, &fl);
+			ssize_t n = udp_recv(x, ufd, pkt, sizeof pkt, &from);
+			(void)fl;
 			if (n < 0)
 				break;
 			if (!x->C.insecure) { /* anything that does not authenticate (or is a replay) never reaches the
@@ -755,14 +791,14 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 									    (size_t)bn, rp, sizeof rp)
 							: -1;
 					if (rn > 0)
-						udp_send(x, ufd, rp, (size_t)rn, peer);
+						udp_send(x, sfd, rp, (size_t)rn, peer);
 				}
 				continue;
 			}
 			struct proto_pkt_hdr ih;
 			if (proto_pkt_hdr_read(pkt, (size_t)n, &ih) == 0 && ih.type == PROTO_PKT_INPUT &&
 			    ih.session_id == x->D.session_id) {
-				handle_input(x, pkt + PROTO_PKT_HDR_SIZE, (size_t)n - PROTO_PKT_HDR_SIZE, ufd, peer);
+				handle_input(x, pkt + PROTO_PKT_HDR_SIZE, (size_t)n - PROTO_PKT_HDR_SIZE, sfd, peer);
 				continue;
 			}
 			vsend_on_packet(x->D.vs, pkt, (size_t)n, now);
@@ -924,7 +960,7 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 			int n = vsend_next_packet(x->D.vs, now, pkt, sizeof pkt);
 			if (n <= 0)
 				break;
-			if (udp_send(x, ufd, pkt, (size_t)n, peer) < 0)
+			if (udp_send(x, sfd, pkt, (size_t)n, peer) < 0)
 				x->D.send_errors++;
 			else
 				x->D.sent_packets++;

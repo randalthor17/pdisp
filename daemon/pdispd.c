@@ -42,6 +42,7 @@ static void pdispd_init(struct pdispd *x)
 	x->brightness = -1;
 	x->brightness_sent = -1;
 	x->lfd = -1;
+	x->shared_ufd = x->route_fd = x->sess_fd = -1;
 }
 
 static void usage(const char *argv0)
