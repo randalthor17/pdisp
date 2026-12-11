@@ -1283,7 +1283,8 @@ int main(int argc, char **argv)
 	       (unsigned long long)V.pongs, (unsigned long long)V.auth_drops, (unsigned long long)V.touch_pushed,
 	       (unsigned long long)V.touch_acked_to, V.last ? V.last->width : 0, V.last ? V.last->height : 0);
 	if (V.read_stamps) {
-		qsort(V.glass_us, V.n_glass, sizeof *V.glass_us, cmp_u64);
+		if (V.n_glass) /* qsort does not take a null array, even for no elements */
+			qsort(V.glass_us, V.n_glass, sizeof *V.glass_us, cmp_u64);
 		printf("GLASS stamps=%zu of %llu frames, ms p50=%.1f p90=%.1f p99=%.1f max=%.1f\n", V.n_glass,
 		       (unsigned long long)V.decoded, V.n_glass ? V.glass_us[V.n_glass / 2] / 1000.0 : 0.0,
 		       V.n_glass ? V.glass_us[(size_t)((V.n_glass - 1) * 0.90)] / 1000.0 : 0.0,
