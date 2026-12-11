@@ -400,3 +400,11 @@ test('m16 a pairing and a connection the PC starts', m16_initiate,
   is_parallel: false,
   timeout: 200,
   suite: 'integration')
+
+m17_multi = find_program('tests/m17_multi_check.sh')
+test('m17 several devices at once', m17_multi,
+  args: [pdispd, pdisp_view, pdisp_ctl, meson.current_build_dir() / 'm17-multi-artifacts'],
+  protocol: 'exitcode',
+  is_parallel: false,
+  timeout: 200,
+  suite: 'integration')
