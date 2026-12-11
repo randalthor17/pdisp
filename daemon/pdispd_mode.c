@@ -41,7 +41,9 @@ int choose_mode(struct pdispd *x, const struct proto_hello *h, struct edid_param
 	ep->year = 2026;
 	snprintf(ep->name, sizeof ep->name, "%s", x->C.name);
 	if (x->slot) /* the first keeps the text the user knows (and maps the touchscreen by) */
-		snprintf(ep->serial_text, sizeof ep->serial_text, "%.11s%02d", x->C.serial_text, x->slot + 1);
+		snprintf(ep->serial_text, sizeof ep->serial_text, "%.*s%02d",
+			 (int)(strlen(x->C.serial_text) > 2 ? strlen(x->C.serial_text) - 2 : 0), x->C.serial_text,
+			 x->slot + 1); /* PDISP0001 -> PDISP0002 */
 	else
 		snprintf(ep->serial_text, sizeof ep->serial_text, "%s", x->C.serial_text);
 	if (w % 8 || hh % 8) {

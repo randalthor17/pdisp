@@ -21,7 +21,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -125,9 +128,9 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        Box(Modifier.fillMaxSize()) {
-            // the picture: always there under everything, so the decoder has a surface the moment a session starts
-            AndroidView(modifier = Modifier.fillMaxSize(), factory = { ctx ->
+        Box(Modifier.fillMaxSize().background(if (phase == Phase.Streaming) Color.Black else Color.Transparent)) {
+            // the picture: always there under everything, so the decoder has a surface the moment a session starts; it stays out of the camera cutout
+            AndroidView(modifier = Modifier.fillMaxSize().displayCutoutPadding(), factory = { ctx ->
                 SurfaceView(ctx).also { sv ->
                     sv.holder.addCallback(object : SurfaceHolder.Callback {
                         override fun surfaceCreated(h: SurfaceHolder) = session.surfaceCreated(h.surface)

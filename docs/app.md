@@ -62,3 +62,6 @@ The app decodes the file in a loop for S seconds (default 10) without showing it
 a file name is accepted, so nothing outside the app's own directory is read.
 `--es bench probe` instead of a file name prints which of the display's refresh rates each codec's decoder holds (the limits the app sends in HELLO), for example
 `probe 2304x1440 rates [90000, 60000, 30000]: HEVC 90 Hz, H.264 90 Hz`, in the log and in `bench-result.txt`. It needs no PC.
+
+## Camera cutouts
+While streaming, the picture stays out of the display cutout (camera hole, notch). The app reports the size of the usable area to the PC (the window's size minus the cutout's insets, rounded down to a multiple of 8, for the current rotation), so the PC's monitor for that device has exactly the pixels that are seen: a Pixel 7 reports 1080x2264, not 1080x2400. The SurfaceView is padded by the same insets, the cutout area is black, and touches are mapped against the view, so they still land where they should. A device without a cutout reports its full size. Checked on a Pixel 7 in portrait and landscape; the Tab S9 FE has no cutout.

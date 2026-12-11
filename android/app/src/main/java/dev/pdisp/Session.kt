@@ -458,11 +458,14 @@ class SessionController(private val activity: Activity, private val store: Store
 
     class DisplayInfo(val width: Int, val height: Int, val rates: IntArray)
 
-    /** The display's real pixel size (landscape, rounded down to a multiple of 8 as the encoder needs) and its refresh rates in mHz, within the user's cap. */
+    /** The display's usable pixel size and its refresh rates in mHz, within the user's cap. The size leaves out the camera cutout (the picture sits beside
+     *  it: the SurfaceView is padded by the same insets), follows the current rotation, and is rounded down to a multiple of 8 as the encoder needs. */
     fun displayInfo(): DisplayInfo {
-        val b = activity.windowManager.currentWindowMetrics.bounds // follows the current rotation (this activity is full screen)
-        val w = b.width() and 7.inv()
-        val h = b.height() and 7.inv()
+        val metrics = activity.windowManager.currentWindowMetrics // follows the current rotation (this activity is full screen)
+        val b = metrics.bounds
+        val cut = metrics.windowInsets.getInsets(android.view.WindowInsets.Type.displayCutout())
+        val w = (b.width() - cut.left - cut.right) and 7.inv()
+        val h = (b.height() - cut.top - cut.bottom) and 7.inv()
         val display = if (Build.VERSION.SDK_INT >= 30) activity.display!! else @Suppress("DEPRECATION") activity.windowManager.defaultDisplay
         val size = display.mode
         val cap = store.settings.maxRefreshHz
