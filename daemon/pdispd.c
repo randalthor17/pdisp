@@ -57,7 +57,8 @@ static void pdispd_init(struct pdispd *x)
 			       .card = -1,
 			       .grace_secs = 30,
 			       .codecs = CODEC_SET_ALL,
-			       .coded_percent = 100};
+			       .coded_percent = 100,
+			       .max_devices = 2};
 	pthread_mutex_init(&x->root->initiate_mu, NULL);
 	pthread_mutex_init(&x->root->reg_mu, NULL);
 	atomic_store(&x->root->discovery_on, 1);
@@ -73,7 +74,8 @@ static void usage(const char *argv0)
 	fprintf(stderr,
 		"usage: %s [options]\n"
 		"  -p PORT     TCP and UDP port (default 47110)\n"
-		"  -D N        serve up to N devices at once, each in a thread of its own (default: one at a time)\n"
+		"  -D N        serve up to N devices at once, each in a thread of its own (default 2; 0 is the old "
+		"loop, one at a time)\n"
 		"  -n NAME     monitor name, up to 13 characters (default pdisp)\n"
 		"  -t TEXT     serial text, up to 13 characters (default PDISP0001)\n"
 		"  -N SERIAL   binary EDID serial (default 1)\n"
@@ -266,8 +268,9 @@ int main(int argc, char **argv)
 			break;
 		case 'D':
 			x->C.max_devices = (unsigned)atoi(optarg);
-			if (x->C.max_devices < 1 || x->C.max_devices > CTL_MAX_SESSIONS) {
-				fprintf(stderr, "-D takes 1 to %d\n", CTL_MAX_SESSIONS);
+			x->cli_set |= CONF_D;
+			if (x->C.max_devices > CTL_MAX_SESSIONS) {
+				fprintf(stderr, "-D takes 0 to %d\n", CTL_MAX_SESSIONS);
 				return 2;
 			}
 			break;

@@ -39,7 +39,8 @@ struct ctl_state {
 	char usb_state[12]; /* "off", "waiting" (looking for a cable) or "accessory" (a device is in accessory mode) */
 	struct ctl_session sess[CTL_MAX_SESSIONS];
 	/* settings, as they are now (the ones a client may change: see set_config) */
-	unsigned refresh_cap_hz, bitrate_kbps, max_bitrate_kbps, grace_secs, refine_frames, coded_scale_percent;
+	unsigned refresh_cap_hz, bitrate_kbps, max_bitrate_kbps, grace_secs, refine_frames, coded_scale_percent,
+		max_devices;
 	char codecs[16];    /* the codecs a session may use: "hevc,h264", "hevc" or "h264" */
 	bool discovery;	    /* the PC announces itself on the network */
 	bool usb_enabled;   /* the daemon looks for USB cables (false also when it was not started with -u) */

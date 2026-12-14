@@ -159,6 +159,7 @@ static const char *state_json(char *out, size_t cap, const struct ctl_state *s)
 	jw_int(&w, "grace_secs", s->grace_secs);
 	jw_int(&w, "refine_frames", s->refine_frames);
 	jw_int(&w, "coded_scale_percent", s->coded_scale_percent);
+	jw_int(&w, "max_devices", s->max_devices);
 	jw_str(&w, "codecs", s->codecs);
 	jw_bool(&w, "discovery", s->discovery);
 	jw_bool(&w, "usb_enabled", s->usb_enabled);

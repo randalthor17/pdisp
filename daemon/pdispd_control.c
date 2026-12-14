@@ -28,6 +28,7 @@ void ctl_publish(struct pdispd *x)
 	cs->grace_secs = x->C.grace_secs;
 	cs->refine_frames = x->C.refine_frames;
 	cs->coded_scale_percent = x->C.coded_percent;
+	cs->max_devices = x->C.max_devices ? x->C.max_devices : 1;
 	codec_set_format(x->C.codecs, cs->codecs, sizeof cs->codecs);
 	control_publish(cs);
 	pthread_mutex_unlock(&r->cs_mu);

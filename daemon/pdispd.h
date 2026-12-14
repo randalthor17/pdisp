@@ -97,7 +97,8 @@ enum {
 	CONF_F = 16,
 	CONF_CODECS = 32,
 	CONF_SCALE = 64,
-	CONF_Q = 128
+	CONF_Q = 128,
+	CONF_D = 256 /* -D */
 };
 
 /* ---- the live session */

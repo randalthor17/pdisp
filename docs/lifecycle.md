@@ -130,11 +130,18 @@ Streaming over USB, the power button pressed: the app sent CLOSE reason 1 ("the 
 daemon removed the monitor 200 ms later, with no grace period. After unlocking, the app reconnected by itself about 11 s later (one
 handshake timed out while the phone was still locked) and streamed on a new monitor.
 
-## A second device, and a silent cable
-- The daemon serves one device at a time, but it keeps accepting on its port while it streams. A device that connects then gets a plain `REJECT` with reason 3
-  (busy) before any handshake and is hung up on at once (the phone shows "The PC is busy"). Before this, the connection sat in the listen queue and the app
-  waited 10 s in "securing the connection".
-- With `-u -W`, a USB accessory that sends nothing (the app is not running, or the user has not answered Android's prompt) is waited for up to 10 s, but the
+## Several devices, and a silent cable
+- **0.6: several devices at once.** `pdispd -D N` (default 2; saved as `max_devices`, read at start; `-D 0` is the old loop, one device at a time) serves up to N devices.
+  The main thread accepts connections (TCP, the cable) and does the secure handshake; every device then gets a thread of its own that works on a copy of the daemon's
+  context, with its own virtual monitor (its own evdi card and EDID serial: the first keeps `PDISP0001`, the second is `PDISP0002`) and its own grace period. All network
+  sessions share the one UDP port: a router thread reads it and gives each datagram to the session whose id is in the (clear) packet header, through a socketpair with the
+  sender's address in front; sessions send from the shared socket. A device that was lost keeps its monitor in its thread, and the main thread hands the same device's
+  connection (and its new datagram keys) back to that thread. When all slots are in use a device gets `REJECT` reason 3 after its handshake; a slot waiting for a lost
+  device is given up to make room. One cable is served at a time. The control state has a `sessions` list (docs/control.md), `pdisp disconnect ID` ends one device, and
+  log lines carry the device's tag (`#2 SM-X510: ...`). Checked by `m17` and on a Tab S9 FE (cable) with a Pixel 7 (Wi-Fi).
+- Before 0.6 the daemon served one device at a time but kept accepting on its port while it streamed. A device that connected then got a plain `REJECT` with reason 3
+  (busy) before any handshake and was hung up on at once (the phone shows "The PC is busy"); that is still what `-D 0` does.
+- With `-u -W`, a USB accessory that sends nothing (the app is not running, or the user has not answered Android's prompt) is waited for (since 0.6 as long as the cable is there: the app talks over the cable only when the user taps Pair or Connect over USB; before, up to 10 s), but the
   wait ends as soon as a network device is waiting, and that device is served next. Measured: a loopback client was served 0.45 s after it connected, with
   a silent accessory attached.
 - The app shows what usually causes a slow connection after 4 s in any connecting stage ("The PC is not answering over the cable..." or "The PC is slow
