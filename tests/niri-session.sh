@@ -79,7 +79,10 @@ run_tree() { # run_tree <build directory>
 	local rc; rc=$(cat "$res" 2>/dev/null || echo 1); rm -f "$res"
 	[ -r "$res.mem" ] && { echo "peak, from inside niri:"; cat "$res.mem"; rm -f "$res.mem"; }
 	echo "meson output: $log"; tail -n 25 "$log" 2>/dev/null
-	echo "sanitizer reports in the log: $(grep -c -E 'ERROR: (Address|Thread|Leak)Sanitizer|WARNING: ThreadSanitizer|runtime error' "$log" 2>/dev/null)"
+	local reports; reports=$(grep -c -E 'ERROR: (Address|Thread|Leak)Sanitizer|WARNING: ThreadSanitizer|runtime error' "$log" 2>/dev/null)
+	echo "sanitizer reports in the log: $reports"
+	# ThreadSanitizer is run with halt_on_error=0, so a race does not fail the test that hit it: the count has to
+	[ "${reports:-0}" != 0 ] && { echo "FAILED: the sanitizers reported something in $builddir (see $log)"; total=1; }
 	echo "meson test exit status ($builddir): $rc"
 	[ "$rc" != 0 ] && total=1
 }
