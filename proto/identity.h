@@ -16,8 +16,17 @@ struct identity {
 
 #define IDENTITY_FINGERPRINT_LEN 25 /* "xxxx-xxxx-xxxx-xxxx-xxxx" and the terminating NUL */
 
-/* The default directory for this user: $XDG_CONFIG_HOME/pdisp, else $HOME/.config/pdisp. Returns 0 or -ENOENT. */
-int identity_default_dir(char *out, size_t cap);
+/* Whose identity a directory holds. The PC (pdispd and the tools that manage its keys) and a client (a device that
+ * shows the PC's stream) keep theirs apart, so a client running on a machine that also runs pdispd never shares its
+ * key. */
+enum identity_role {
+	IDENTITY_ROLE_PC,     /* pdisp */
+	IDENTITY_ROLE_CLIENT, /* pdisp-client */
+};
+
+/* The default directory for this user and role: $XDG_CONFIG_HOME/<name>, else $HOME/.config/<name>, where <name> is
+ * "pdisp" for the PC and "pdisp-client" for a client. Returns 0, -ENOENT (neither variable is set) or -ENAMETOOLONG. */
+int identity_default_dir(enum identity_role role, char *out, size_t cap);
 
 /* Loads `<dir>/identity`, creating the directory and a fresh key if it does not exist. `*created` (if not NULL) says
  * which. Returns 0, -EACCES (the file is readable by others), -EBADMSG (not a valid key file) or another negative

@@ -37,7 +37,7 @@ int keys_main(int argc, char **argv)
 	}
 	char def[900];
 	if (!dir) {
-		if (identity_default_dir(def, sizeof def) != 0) {
+		if (identity_default_dir(IDENTITY_ROLE_PC, def, sizeof def) != 0) {
 			fprintf(stderr, "no config directory: use -K DIR\n");
 			return 1;
 		}

@@ -800,7 +800,7 @@ int main(int argc, char **argv)
 			snprintf(dir, sizeof dir, "%s", identity_dir);
 		else {
 			char base[800];
-			if (identity_default_dir(base, sizeof base) != 0) {
+			if (identity_default_dir(IDENTITY_ROLE_PC, base, sizeof base) != 0) {
 				fprintf(stderr, "no config directory: use -i DIR\n");
 				return 1;
 			}

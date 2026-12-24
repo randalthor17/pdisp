@@ -33,14 +33,15 @@ static int from_hex(const char *s, size_t n, uint8_t *out)
 	return 0;
 }
 
-int identity_default_dir(char *out, size_t cap)
+int identity_default_dir(enum identity_role role, char *out, size_t cap)
 {
 	const char *x = getenv("XDG_CONFIG_HOME"), *h = getenv("HOME");
+	const char *name = role == IDENTITY_ROLE_CLIENT ? "pdisp-client" : "pdisp";
 	int n;
 	if (x && *x)
-		n = snprintf(out, cap, "%s/pdisp", x);
+		n = snprintf(out, cap, "%s/%s", x, name);
 	else if (h && *h)
-		n = snprintf(out, cap, "%s/.config/pdisp", h);
+		n = snprintf(out, cap, "%s/.config/%s", h, name);
 	else
 		return -ENOENT;
 	return n > 0 && (size_t)n < cap ? 0 : -ENAMETOOLONG;

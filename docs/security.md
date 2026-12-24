@@ -13,6 +13,8 @@ have the keys), and traffic analysis (packet sizes and timing reveal that a stre
 ## Identities and files
 - Each side has a long-term **X25519** key pair, created on first use: the PC's in `~/.config/pdisp/identity`, the phone's in the app's
   private storage. The file is 64 hex digits, mode 0600 in a 0700 directory; a key file other users can read is refused, not fixed.
+  A client running on a Linux machine keeps its own in `~/.config/pdisp-client`, never in the daemon's folder, so a machine can run
+  both without them sharing a key (`identity_default_dir`, `proto/identity.h`).
 - The PC keeps `~/.config/pdisp/authorized_keys`: one line per device, the public key in hex, then its name. Hand-editable;
   comments and malformed lines are ignored. The phone keeps `known_pcs` in the same format. `pdisp keys list | remove | identity`
   manages the PC's side. The daemon reads the file for each new connection, so a revoked device is refused immediately.

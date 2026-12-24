@@ -78,10 +78,16 @@ int main(void)
 	CHECK(identity_load_or_create(dir, &id2, NULL) == 0 && id2.secret[5] == 5);
 	char dd[100];
 	setenv("XDG_CONFIG_HOME", "/x/y", 1);
-	CHECK(identity_default_dir(dd, sizeof dd) == 0 && strcmp(dd, "/x/y/pdisp") == 0);
+	CHECK(identity_default_dir(IDENTITY_ROLE_PC, dd, sizeof dd) == 0 && strcmp(dd, "/x/y/pdisp") == 0);
+	CHECK(identity_default_dir(IDENTITY_ROLE_CLIENT, dd, sizeof dd) == 0 && strcmp(dd, "/x/y/pdisp-client") == 0);
 	unsetenv("XDG_CONFIG_HOME");
 	setenv("HOME", "/home/u", 1);
-	CHECK(identity_default_dir(dd, sizeof dd) == 0 && strcmp(dd, "/home/u/.config/pdisp") == 0);
+	CHECK(identity_default_dir(IDENTITY_ROLE_PC, dd, sizeof dd) == 0 && strcmp(dd, "/home/u/.config/pdisp") == 0);
+	CHECK(identity_default_dir(IDENTITY_ROLE_CLIENT, dd, sizeof dd) == 0 &&
+	      strcmp(dd, "/home/u/.config/pdisp-client") == 0);
+	CHECK(identity_default_dir(IDENTITY_ROLE_CLIENT, dd, 8) == -ENAMETOOLONG);
+	unsetenv("HOME");
+	CHECK(identity_default_dir(IDENTITY_ROLE_CLIENT, dd, sizeof dd) == -ENOENT);
 
 	char fp[IDENTITY_FINGERPRINT_LEN], fp2[IDENTITY_FINGERPRINT_LEN];
 	identity_fingerprint(id1.pub, fp);

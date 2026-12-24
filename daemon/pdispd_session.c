@@ -1158,7 +1158,7 @@ int run_session(struct pdispd *x, double run_secs)
 		char cdir[900];
 		if (x->C.config_dir)
 			snprintf(cdir, sizeof cdir, "%s", x->C.config_dir);
-		else if (identity_default_dir(cdir, sizeof cdir) != 0) {
+		else if (identity_default_dir(IDENTITY_ROLE_PC, cdir, sizeof cdir) != 0) {
 			LOG("cannot work out the config directory: use -K DIR");
 			return 1;
 		}
