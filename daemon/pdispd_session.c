@@ -232,7 +232,7 @@ void refuse_busy(struct pdispd *x)
 }
 
 /* a datagram to the phone: sendto() on the network, plain send() on the connected USB socket */
-ssize_t udp_send(struct pdispd *x, int fd, const void *buf, size_t n, const struct sockaddr_in *peer)
+ssize_t udp_send(struct pdispd *x, int fd, const void *buf, size_t n, const struct net_addr *peer)
 {
 	uint8_t sealed[2048 + SEC_UDP_OVERHEAD];
 	if (!x->C.insecure) {
@@ -247,7 +247,7 @@ ssize_t udp_send(struct pdispd *x, int fd, const void *buf, size_t n, const stru
 	}
 	if (x->usb_conn)
 		return send(fd, buf, n, MSG_DONTWAIT);
-	return sendto(fd, buf, n, 0, (const struct sockaddr *)peer, sizeof *peer);
+	return net_sendto(fd, buf, n, 0, peer);
 }
 
 void conn_init(struct conn *c)
@@ -595,7 +595,7 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 		return END_FATAL;
 
 	/* ---- wait for READY (TCP) and the phone's first UDP packet */
-	struct sockaddr_in *peer = &c->peer;
+	struct net_addr *peer = &c->peer;
 	bool have_peer = x->usb_conn, ready = false; /* over USB the datagram socket is already connected */
 	uint64_t deadline = net_now_us() + 15000000;
 	while (!pdispd_stop && !(ready && have_peer) && net_now_us() < deadline) {
@@ -606,9 +606,8 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 		}
 		if (p[1].revents & POLLIN) {
 			uint8_t b[2048];
-			struct sockaddr_in from;
-			socklen_t fl = sizeof from;
-			ssize_t n = recvfrom(ufd, b, sizeof b, 0, (struct sockaddr *)&from, &fl);
+			struct net_addr from;
+			ssize_t n = net_recvfrom(ufd, b, sizeof b, 0, &from);
 			if (n > 0 && !x->C.insecure) {
 				int o = sec_udp_open(&x->secudp, b, (size_t)n);
 				n = o < 0 ? -1 : o;
@@ -638,9 +637,9 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 		    have_peer ? "seen" : "missing");
 		return END_LINK;
 	}
-	char addr[64];
-	inet_ntop(AF_INET, &peer->sin_addr, addr, sizeof addr);
-	LOG("streaming to %s:%u (session %08x)", addr, ntohs(peer->sin_port), x->D.session_id);
+	char addr[80];
+	LOG("streaming to %s (session %08x)", x->usb_conn ? "the USB cable" : net_addr_str(peer, addr, sizeof addr),
+	    x->D.session_id);
 	ctl_session_begin(x, hello.device_name);
 
 	/* ---- stream: the first frame is the current screen, so a static desktop shows up at once */
@@ -714,9 +713,8 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 		x->D.t_service_us += net_now_us() - now;
 
 		for (;;) { /* feedback, time requests and other packets from the phone */
-			struct sockaddr_in from;
-			socklen_t fl = sizeof from;
-			ssize_t n = recvfrom(ufd, pkt, sizeof pkt, 0, (struct sockaddr *)&from, &fl);
+			struct net_addr from;
+			ssize_t n = net_recvfrom(ufd, pkt, sizeof pkt, 0, &from);
 			if (n < 0)
 				break;
 			if (!x->C.insecure) { /* anything that does not authenticate (or is a replay) never reaches the
@@ -728,8 +726,7 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 				}
 				n = o;
 			}
-			if (!x->usb_conn &&
-			    (from.sin_addr.s_addr != peer->sin_addr.s_addr || from.sin_port != peer->sin_port))
+			if (!x->usb_conn && !net_addr_equal(&from, peer))
 				continue;
 			last_rx = now;
 			struct proto_pkt_hdr ph;

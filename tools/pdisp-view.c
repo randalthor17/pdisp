@@ -230,7 +230,7 @@ static void check_picture(const AVFrame *fr)
 /* datagrams to the PC: sealed after the handshake */
 static int ufd_global;
 static struct sec_udp *udp_ctx; /* NULL in insecure mode */
-static struct sockaddr_in udp_to;
+static struct net_addr udp_to;
 static void udp_out(const uint8_t *buf, size_t n)
 {
 	uint8_t tmp[2048 + SEC_UDP_OVERHEAD];
@@ -244,7 +244,7 @@ static void udp_out(const uint8_t *buf, size_t n)
 		buf = tmp;
 		n = (size_t)sn;
 	}
-	sendto(ufd_global, buf, n, 0, (struct sockaddr *)&udp_to, sizeof udp_to);
+	net_sendto(ufd_global, buf, n, 0, &udp_to);
 }
 
 /* the viewer's clock, as the (possibly skewed) clock of the phone it plays */
@@ -968,13 +968,10 @@ int main(int argc, char **argv)
 
 	/* ---- UDP: tell the daemon where to send, then READY */
 	int ufd = net_udp_bind(0);
-	struct sockaddr_in to;
-	{
-		struct sockaddr_in peer;
-		socklen_t pl = sizeof peer;
-		getpeername(cfd, (struct sockaddr *)&peer, &pl);
-		to = peer;
-		to.sin_port = htons(su.udp_port);
+	struct net_addr to;
+	if (ufd < 0 || net_addr_peer_for_udp(cfd, su.udp_port, ufd, &to) != 0) {
+		fprintf(stderr, "cannot open the datagram socket to the PC\n");
+		return 1;
 	}
 	ufd_global = ufd;
 	udp_to = to;

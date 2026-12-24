@@ -103,7 +103,7 @@ void touch_start(struct pdispd *x, const struct proto_hello *h, unsigned w, unsi
 }
 
 /* An INPUT datagram from the phone: apply each new event once, in order, then acknowledge. */
-void handle_input(struct pdispd *x, const uint8_t *payload, size_t len, int ufd, const struct sockaddr_in *peer)
+void handle_input(struct pdispd *x, const uint8_t *payload, size_t len, int ufd, const struct net_addr *peer)
 {
 	struct proto_input in;
 	if (proto_input_decode(payload, len, &in) != 0)

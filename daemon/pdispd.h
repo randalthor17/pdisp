@@ -131,7 +131,7 @@ struct daemon {
 	double encode_ms_sum, encode_ms_max;
 	size_t iv_max_size; /* the largest picture of this report interval, in bytes */
 	int send_fd;
-	const struct sockaddr_in *send_peer; /* where encode_and_submit sends what is due; NULL before the loop runs */
+	const struct net_addr *send_peer; /* where encode_and_submit sends what is due; NULL before the loop runs */
 	uint64_t iv_loop_max_us,
 		iv_pass_start_us; /* the longest pass of the session loop this interval (poll included) */
 	uint64_t iv_cap_enc_sum_us,
@@ -247,7 +247,7 @@ struct conn {
 	struct usbmux *mux;
 	struct net_ctl ctl;
 	struct hs_peer dev; /* the authenticated device */
-	struct sockaddr_in peer;
+	struct net_addr peer;
 	bool have_hello; /* the HELLO was read already (a connection the PC started): serve() does not read one */
 	bool consented;	 /* the PC's user started this connection: serve() does not ask them again */
 	struct proto_hello hello;
@@ -287,7 +287,7 @@ int op_nearby(void *user, struct jw *w);
 /* ---- pdispd_input.c: the phone's touchscreen and pen on this PC */
 void touch_stop(struct pdispd *x);
 void touch_start(struct pdispd *x, const struct proto_hello *h, unsigned w, unsigned hgt, const struct edid_params *ep);
-void handle_input(struct pdispd *x, const uint8_t *payload, size_t len, int ufd, const struct sockaddr_in *peer);
+void handle_input(struct pdispd *x, const uint8_t *payload, size_t len, int ufd, const struct net_addr *peer);
 
 /* ---- pdispd_control.c: what the control socket shows and does */
 void ctl_publish(struct pdispd *x);
@@ -308,7 +308,7 @@ void on_brightness(unsigned percent, void *user);
 void on_frame(const struct vdisplay_frame *f, void *user);
 int reject(struct net_ctl *c, uint16_t reason, const char *text);
 void refuse_busy(struct pdispd *x);
-ssize_t udp_send(struct pdispd *x, int fd, const void *buf, size_t n, const struct sockaddr_in *peer);
+ssize_t udp_send(struct pdispd *x, int fd, const void *buf, size_t n, const struct net_addr *peer);
 void conn_init(struct conn *c);
 void conn_close(struct conn *c);
 void service_display(struct pdispd *x);

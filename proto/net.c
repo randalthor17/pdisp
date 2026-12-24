@@ -34,22 +34,42 @@ void net_tune_tcp(int fd)
 void net_tune_udp(int fd)
 {
 	int tos = 0x88; /* AF41: Wi-Fi access points map this to the video access category */
-	setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof tos);
+	setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof tos); /* IPv4, and IPv4-mapped peers of a dual-stack socket */
+	setsockopt(fd, IPPROTO_IPV6, IPV6_TCLASS, &tos, sizeof tos);
 	int buf = 4 << 20;
 	setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buf, sizeof buf);
 	setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buf, sizeof buf);
 }
 
-int net_tcp_listen(unsigned port)
+/* A socket bound to the wildcard address on `port`: dual-stack IPv6 where the system has IPv6, else IPv4. */
+static int bound_socket(int type, unsigned port)
 {
-	int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	int fd = socket(AF_INET6, type | SOCK_CLOEXEC, 0);
+	if (fd >= 0) {
+		int zero = 0, one = 1;
+		setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &zero, sizeof zero);
+		if ((type & 0xf) == SOCK_STREAM)
+			setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+		struct sockaddr_in6 a = {
+			.sin6_family = AF_INET6, .sin6_port = htons((uint16_t)port), .sin6_addr = IN6ADDR_ANY_INIT};
+		if (bind(fd, (struct sockaddr *)&a, sizeof a) == 0)
+			return fd;
+		int e = errno;
+		close(fd);
+		if (e != EADDRNOTAVAIL && e != EAFNOSUPPORT)
+			return -e;
+	} else if (errno != EAFNOSUPPORT) {
+		return -errno;
+	}
+	fd = socket(AF_INET, type | SOCK_CLOEXEC, 0); /* no IPv6 here */
 	if (fd < 0)
 		return -errno;
 	int one = 1;
-	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+	if ((type & 0xf) == SOCK_STREAM)
+		setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
 	struct sockaddr_in a = {
 		.sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = htonl(INADDR_ANY)};
-	if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0 || listen(fd, 1) < 0) {
+	if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0) {
 		int e = errno;
 		close(fd);
 		return -e;
@@ -57,44 +77,73 @@ int net_tcp_listen(unsigned port)
 	return fd;
 }
 
-int net_tcp_connect(const char *host, unsigned port)
+int net_tcp_listen(unsigned port)
+{
+	int fd = bound_socket(SOCK_STREAM, port);
+	if (fd < 0)
+		return fd;
+	if (listen(fd, 1) < 0) {
+		int e = errno;
+		close(fd);
+		return -e;
+	}
+	return fd;
+}
+
+static int resolve(const char *host, unsigned port, struct addrinfo **res)
 {
 	char p[16];
 	snprintf(p, sizeof p, "%u", port);
-	struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *res;
-	if (getaddrinfo(host, p, &hints, &res) != 0)
-		return -EHOSTUNREACH;
-	int fd = socket(res->ai_family, res->ai_socktype | SOCK_CLOEXEC, 0);
-	if (fd < 0 || connect(fd, res->ai_addr, res->ai_addrlen) < 0) {
-		int e = errno;
-		if (fd >= 0)
-			close(fd);
-		freeaddrinfo(res);
-		return -e;
+	struct addrinfo hints = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM, .ai_flags = AI_ADDRCONFIG};
+	int r = getaddrinfo(host, p, &hints, res);
+	bool retry =
+		r == EAI_NONAME; /* AI_ADDRCONFIG ignores loopback: a machine with no other address finds nothing */
+#ifdef EAI_ADDRFAMILY
+	retry = retry || r == EAI_ADDRFAMILY;
+#endif
+#ifdef EAI_NODATA
+	retry = retry || r == EAI_NODATA;
+#endif
+	if (retry) {
+		hints.ai_flags = 0;
+		r = getaddrinfo(host, p, &hints, res);
+	}
+	return r == 0 ? 0 : -EHOSTUNREACH;
+}
+
+int net_tcp_connect(const char *host, unsigned port)
+{
+	struct addrinfo *res;
+	int e = resolve(host, port, &res);
+	if (e)
+		return e;
+	int fd = -1;
+	for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+		fd = socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC, 0);
+		if (fd < 0) {
+			e = -errno;
+			continue;
+		}
+		if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0)
+			break;
+		e = -errno;
+		close(fd);
+		fd = -1;
 	}
 	freeaddrinfo(res);
+	if (fd < 0)
+		return e;
 	net_tune_tcp(fd);
 	return fd;
 }
 
-/* Connects like net_tcp_connect, but in 100 ms steps: gives up with -ECANCELED as soon as `cancelled(user)` is true and
- * with -ETIMEDOUT after timeout_ms. A blocking connect to an address that does not answer holds its caller for a minute
- * or more. */
-int net_tcp_connect_cancellable(const char *host, unsigned port, int timeout_ms, bool (*cancelled)(void *), void *user)
+/* One address of net_tcp_connect_cancellable(). Returns the connected (blocking) socket or a negative errno. */
+static int connect_one(const struct addrinfo *ai, int timeout_ms, bool (*cancelled)(void *), void *user)
 {
-	char p[16];
-	snprintf(p, sizeof p, "%u", port);
-	struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *res;
-	if (getaddrinfo(host, p, &hints, &res) != 0)
-		return -EHOSTUNREACH;
-	int fd = socket(res->ai_family, res->ai_socktype | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-	if (fd < 0) {
-		int e = errno;
-		freeaddrinfo(res);
-		return -e;
-	}
-	int rc = connect(fd, res->ai_addr, res->ai_addrlen);
-	freeaddrinfo(res);
+	int fd = socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+	if (fd < 0)
+		return -errno;
+	int rc = connect(fd, ai->ai_addr, ai->ai_addrlen);
 	if (rc < 0 && errno != EINPROGRESS) {
 		int e = errno;
 		close(fd);
@@ -129,24 +178,149 @@ int net_tcp_connect_cancellable(const char *host, unsigned port, int timeout_ms,
 	}
 	int fl = fcntl(fd, F_GETFL);
 	fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
+	return fd;
+}
+
+/* Connects like net_tcp_connect, but in 100 ms steps: gives up with -ECANCELED as soon as `cancelled(user)` is true and
+ * with -ETIMEDOUT after timeout_ms. A blocking connect to an address that does not answer holds its caller for a minute
+ * or more. */
+int net_tcp_connect_cancellable(const char *host, unsigned port, int timeout_ms, bool (*cancelled)(void *), void *user)
+{
+	struct addrinfo *res;
+	int e = resolve(host, port, &res);
+	if (e)
+		return e;
+	unsigned left = 0;
+	for (struct addrinfo *ai = res; ai; ai = ai->ai_next)
+		left++;
+	uint64_t deadline = net_now_us() + (uint64_t)(timeout_ms > 0 ? timeout_ms : 0) * 1000;
+	int fd = -1;
+	for (struct addrinfo *ai = res; ai; ai = ai->ai_next, left--) {
+		uint64_t now = net_now_us();
+		int remaining = now < deadline ? (int)((deadline - now) / 1000) : 0;
+		/* an address that does not answer gets its share of the time, the last one all that is left */
+		fd = connect_one(ai, left > 1 ? remaining / (int)left : remaining, cancelled, user);
+		if (fd >= 0 || fd == -ECANCELED)
+			break;
+		e = fd;
+	}
+	freeaddrinfo(res);
+	if (fd == -ECANCELED)
+		return fd;
+	if (fd < 0)
+		return e;
 	net_tune_tcp(fd);
 	return fd;
 }
 
 int net_udp_bind(unsigned port)
 {
-	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+	int fd = bound_socket(SOCK_DGRAM | SOCK_NONBLOCK, port);
 	if (fd < 0)
-		return -errno;
-	struct sockaddr_in a = {
-		.sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = htonl(INADDR_ANY)};
-	if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0) {
-		int e = errno;
-		close(fd);
-		return -e;
-	}
+		return fd;
 	net_tune_udp(fd);
 	return fd;
+}
+
+/* An IPv4 address (plain or IPv4-mapped) as 4 bytes and a port. Returns false for any other address. */
+static bool as_ipv4(const struct sockaddr_storage *ss, struct in_addr *a, uint16_t *port)
+{
+	if (ss->ss_family == AF_INET) {
+		const struct sockaddr_in *s4 = (const struct sockaddr_in *)ss;
+		*a = s4->sin_addr;
+		*port = s4->sin_port;
+		return true;
+	}
+	if (ss->ss_family == AF_INET6) {
+		const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)ss;
+		if (!IN6_IS_ADDR_V4MAPPED(&s6->sin6_addr))
+			return false;
+		memcpy(a, &s6->sin6_addr.s6_addr[12], 4);
+		*port = s6->sin6_port;
+		return true;
+	}
+	return false;
+}
+
+int net_addr_peer_for_udp(int tcp_fd, unsigned udp_port, int udp_fd, struct net_addr *out)
+{
+	memset(out, 0, sizeof *out);
+	struct sockaddr_storage peer, local;
+	socklen_t pl = sizeof peer, ll = sizeof local;
+	if (getpeername(tcp_fd, (struct sockaddr *)&peer, &pl) < 0 ||
+	    getsockname(udp_fd, (struct sockaddr *)&local, &ll) < 0)
+		return -errno;
+	struct in_addr v4;
+	uint16_t ignored;
+	bool is_v4 = as_ipv4(&peer, &v4, &ignored);
+	if (local.ss_family == AF_INET) {
+		if (!is_v4)
+			return -EAFNOSUPPORT;
+		struct sockaddr_in *s4 = (struct sockaddr_in *)&out->sa;
+		s4->sin_family = AF_INET;
+		s4->sin_addr = v4;
+		s4->sin_port = htons((uint16_t)udp_port);
+		out->len = sizeof *s4;
+		return 0;
+	}
+	struct sockaddr_in6 *s6 = (struct sockaddr_in6 *)&out->sa;
+	if (is_v4) { /* ::ffff:a.b.c.d */
+		s6->sin6_family = AF_INET6;
+		s6->sin6_addr.s6_addr[10] = s6->sin6_addr.s6_addr[11] = 0xff;
+		memcpy(&s6->sin6_addr.s6_addr[12], &v4, 4);
+	} else {
+		*s6 = *(struct sockaddr_in6 *)&peer; /* keeps the zone of a link-local address */
+	}
+	s6->sin6_port = htons((uint16_t)udp_port);
+	out->len = sizeof *s6;
+	return 0;
+}
+
+bool net_addr_equal(const struct net_addr *a, const struct net_addr *b)
+{
+	if (!a->len || !b->len)
+		return false;
+	struct in_addr a4, b4;
+	uint16_t ap, bp;
+	bool av4 = as_ipv4(&a->sa, &a4, &ap), bv4 = as_ipv4(&b->sa, &b4, &bp);
+	if (av4 || bv4)
+		return av4 && bv4 && a4.s_addr == b4.s_addr && ap == bp;
+	if (a->sa.ss_family != AF_INET6 || b->sa.ss_family != AF_INET6)
+		return false;
+	const struct sockaddr_in6 *x = (const struct sockaddr_in6 *)&a->sa, *y = (const struct sockaddr_in6 *)&b->sa;
+	return x->sin6_port == y->sin6_port && x->sin6_scope_id == y->sin6_scope_id &&
+	       memcmp(&x->sin6_addr, &y->sin6_addr, sizeof x->sin6_addr) == 0;
+}
+
+const char *net_addr_str(const struct net_addr *a, char *out, size_t cap)
+{
+	char h[INET6_ADDRSTRLEN];
+	struct in_addr v4;
+	uint16_t port;
+	if (!a->len)
+		snprintf(out, cap, "(none)");
+	else if (as_ipv4(&a->sa, &v4, &port))
+		snprintf(out, cap, "%s:%u", inet_ntop(AF_INET, &v4, h, sizeof h), ntohs(port));
+	else if (a->sa.ss_family == AF_INET6) {
+		const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)&a->sa;
+		snprintf(out, cap, "[%s]:%u", inet_ntop(AF_INET6, &s6->sin6_addr, h, sizeof h), ntohs(s6->sin6_port));
+	} else
+		snprintf(out, cap, "(family %d)", a->sa.ss_family);
+	return out;
+}
+
+ssize_t net_sendto(int fd, const void *buf, size_t n, int flags, const struct net_addr *to)
+{
+	return sendto(fd, buf, n, flags, (const struct sockaddr *)&to->sa, to->len);
+}
+
+ssize_t net_recvfrom(int fd, void *buf, size_t cap, int flags, struct net_addr *from)
+{
+	from->len = sizeof from->sa;
+	ssize_t n = recvfrom(fd, buf, cap, flags, (struct sockaddr *)&from->sa, &from->len);
+	if (n < 0)
+		from->len = 0;
+	return n;
 }
 
 void net_ctl_init(struct net_ctl *c, int fd)

@@ -875,7 +875,7 @@ static int send_hello(struct session *s, struct net_ctl *ctl, uint16_t type)
 }
 
 /* a datagram to the PC: sealed with the session keys, sent on the connected USB socket or to the PC's UDP port */
-static ssize_t dsend(struct session *s, int ufd, struct sec_udp *udp, const struct sockaddr_in *to, const uint8_t *buf,
+static ssize_t dsend(struct session *s, int ufd, struct sec_udp *udp, const struct net_addr *to, const uint8_t *buf,
 		     size_t n)
 {
 	uint8_t tmp[2048 + SEC_UDP_OVERHEAD];
@@ -889,7 +889,7 @@ static ssize_t dsend(struct session *s, int ufd, struct sec_udp *udp, const stru
 		return send(ufd, tmp, (size_t)sn, MSG_DONTWAIT);
 	{
 		uint64_t t0 = net_now_us();
-		ssize_t r = sendto(ufd, tmp, (size_t)sn, 0, (const struct sockaddr *)to, sizeof *to);
+		ssize_t r = net_sendto(ufd, tmp, (size_t)sn, 0, to);
 		uint64_t d = net_now_us() - t0;
 		if (d > s->pass_send_max_us)
 			s->pass_send_max_us = d;
@@ -1193,24 +1193,18 @@ static void *run(void *arg)
 		getsockopt(ufd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, &ol);
 		LOGI("UDP receive buffer %d bytes", rcvbuf);
 	}
-	struct sockaddr_in to;
+	struct net_addr to;
 	memset(&to, 0, sizeof to);
 	if (s->usb_fd < 0) {
-		/* The peer of the control connection is where the video's datagrams go. A connection this device
-		 * accepted (a PC that found it on the network) comes in on Java's dual-stack socket, so its peer is an
-		 * IPv4-mapped IPv6 address: reading it into a sockaddr_in left the address as garbage and the first
-		 * datagram never reached the PC. Read it as whatever family it is. */
-		struct sockaddr_storage ps;
-		socklen_t pl = sizeof ps;
-		memset(&ps, 0, sizeof ps);
-		if (getpeername(cfd, (struct sockaddr *)&ps, &pl) == 0) {
-			to.sin_family = AF_INET;
-			if (ps.ss_family == AF_INET6) /* ::ffff:a.b.c.d: the four bytes at the end */
-				memcpy(&to.sin_addr, &((struct sockaddr_in6 *)&ps)->sin6_addr.s6_addr[12], 4);
-			else
-				to.sin_addr = ((struct sockaddr_in *)&ps)->sin_addr;
+		/* The peer of the control connection is where the video's datagrams go, in the datagram socket's family.
+		 * A connection this device accepted (a PC that found it on the network) comes in on Java's dual-stack
+		 * socket, so its peer may be an IPv4-mapped IPv6 address; net_addr_peer_for_udp() reads either family
+		 * and an IPv6 PC works too. */
+		int e = ufd < 0 ? ufd : net_addr_peer_for_udp(cfd, su.udp_port, ufd, &to);
+		if (e) {
+			set_status(s, "cannot open the datagram socket to the PC: %s", strerror(-e));
+			goto out;
 		}
-		to.sin_port = htons(su.udp_port);
 	}
 #define DSEND(buf, n) dsend(s, ufd, &udp, &to, (buf), (n))
 	uint8_t hb[PROTO_PKT_HDR_SIZE], pkt[2048];

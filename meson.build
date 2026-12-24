@@ -83,6 +83,9 @@ test('video stream over a simulated link', test_stream, timeout: 300)
 test_timesync = executable('test_timesync', 'tests/test_timesync.c', dependencies: proto_dep)
 test('clock offset estimator', test_timesync)
 
+test_net = executable('test_net', 'tests/test_net.c', dependencies: proto_dep)
+test('sockets over IPv4 and IPv6', test_net)
+
 test_usbmux = executable('test_usbmux', 'tests/test_usbmux.c', dependencies: [proto_dep, threads_dep])
 test('usbmux over a byte pipe', test_usbmux)
 
