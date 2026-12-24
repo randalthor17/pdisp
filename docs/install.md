@@ -71,6 +71,9 @@ accessory whose app is not running (it never answers) is dropped as soon as a ne
 1. **Build**: `meson setup build && meson compile -C build && meson install -C build` (needs meson, ninja, pkg-config, wayland-scanner, libevdi with its
    header, libdrm, libva, libusb-1.0, wayland, zlib, ffmpeg libraries and SDL2). This installs `pdispd`, `pdisp` (the command line), `pdisp-pair-prompt`, the udev rule, the
    niri snippet (`share/pdisp/pdisp.kdl`) and a systemd user unit (`lib/systemd/user/pdispd.service`).
+   The daemon and the desktop test client `pdisp-view` are built only when their dependencies are found; `meson setup` prints which.
+   Pass `-Ddaemon=enabled` to make a missing dependency an error instead. Some distributions' libevdi ships no `evdi.pc`:
+   write one like the one in `nix/libevdi.nix`.
 2. **evdi**: install the evdi kernel module for your kernel (DKMS) and load it with a device already created:
    `echo evdi > /etc/modules-load.d/evdi.conf` and `echo "options evdi initial_device_count=1" > /etc/modprobe.d/evdi.conf`.
 3. **udev**: copy `70-pdisp.rules` to `/etc/udev/rules.d/`, then `udevadm control --reload`, and replug the phone.

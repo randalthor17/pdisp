@@ -25,7 +25,8 @@ stdenv.mkDerivation {
   buildInputs = [ libevdi libdrm libva libusb1 wayland wayland-protocols zlib ffmpeg-headless SDL2 ]
     ++ lib.optionals withGui [ qt6.qtbase qt6.qtdeclarative qt6.qtwayland qt6.qtsvg ];
 
-  mesonFlags = [ (lib.mesonEnable "gui" withGui) ]
+  # the daemon and the test client are "auto" in meson; here a missing dependency must fail the build, not drop the program
+  mesonFlags = [ (lib.mesonEnable "gui" withGui) (lib.mesonEnable "daemon" true) (lib.mesonEnable "viewer" true) ]
     # the icon font the GUI loads when the system has none
     ++ lib.optional withGui "-Dsymbols_font=${material-symbols}/share/fonts/truetype/MaterialSymbolsRounded[FILL,GRAD,opsz,wght].ttf";
 

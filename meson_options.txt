@@ -1,3 +1,5 @@
+option('daemon', type: 'feature', value: 'auto', description: 'pdispd, its development tools and the integration checks (needs evdi, libva, libusb-1.0, wayland and zlib)')
+option('viewer', type: 'feature', value: 'auto', description: 'pdisp-view, the desktop test client the integration checks use as the device (needs SDL2, libavcodec, libswscale and zlib)')
 option('gui', type: 'feature', value: 'auto', description: 'The Qt 6 / QML tray application pdisp-gui (needs Qt 6 with Quick Controls)')
 
 option('symbols_font', type: 'string', value: '', description: 'Path of a Material Symbols Rounded font file for pdisp-gui to load when the system has none')

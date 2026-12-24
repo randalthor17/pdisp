@@ -13,12 +13,14 @@ pdisp_gui = executable('pdisp-gui', 'main.cpp', 'backend.cpp', gui_moc, gui_res,
 install_data('pdisp-gui.desktop', install_dir: get_option('datadir') / 'applications', install_tag: 'gui')
 install_data('pdisp.svg', rename: 'pdisp-gui.svg', install_dir: get_option('datadir') / 'icons/hicolor/scalable/apps', install_tag: 'gui')
 
-test('m11 gui against a real daemon', find_program('../tests/m11_gui_check.sh'),
-  args: [pdispd, pdisp_view, pdisp_gui, meson.project_build_root() / 'm11-gui-artifacts'],
-  protocol: 'exitcode',
-  is_parallel: false,
-  timeout: 120,
-  suite: 'integration')
+if build_integration
+  test('m11 gui against a real daemon', find_program('../tests/m11_gui_check.sh'),
+    args: [pdispd, pdisp_view, pdisp_gui, meson.project_build_root() / 'm11-gui-artifacts'],
+    protocol: 'exitcode',
+    is_parallel: false,
+    timeout: 120,
+    suite: 'integration')
+endif
 
 # a QML syntax error makes the whole window fail to load; qmllint finds it without a display (the integration check m11 gui needs one)
 test('qml syntax', find_program(meson.project_source_root() / 'tests/qml_syntax_check.sh'),
