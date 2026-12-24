@@ -45,6 +45,10 @@ int net_addr_peer_for_udp(int tcp_fd, unsigned udp_port, int udp_fd, struct net_
 bool net_addr_equal(const struct net_addr *a, const struct net_addr *b);
 /* "192.0.2.1:47110" or "[2001:db8::1]:47110" (an IPv4-mapped address is written as IPv4). Returns out. */
 const char *net_addr_str(const struct net_addr *a, char *out, size_t cap);
+/* The largest UDP payload the path of the connected socket `fd` carries without fragmenting, from the kernel's path MTU
+ * for its peer, less the IP and UDP headers; at most PROTO_MAX_UDP_PAYLOAD. 0 if it is not known (not a connected IP
+ * socket, as over USB). The kernel's figure is the outgoing interface's MTU until path MTU discovery lowers it. */
+unsigned net_path_udp_payload(int fd);
 /* sendto() and recvfrom() with a net_addr. */
 ssize_t net_sendto(int fd, const void *buf, size_t n, int flags, const struct net_addr *to);
 ssize_t net_recvfrom(int fd, void *buf, size_t cap, int flags, struct net_addr *from);

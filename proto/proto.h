@@ -215,6 +215,16 @@ enum proto_pkt_type {
 #define PROTO_PKT_OVERHEAD (PROTO_PKT_HDR_SIZE + PROTO_VIDEO_HDR_SIZE + PROTO_AEAD_TAG_SIZE) /* 64 */
 #define PROTO_NO_REF 0xffffffffu /* ref_frame_id of an IDR */
 
+/* Video shard sizes. A datagram is shard_size + PROTO_PKT_OVERHEAD bytes of UDP payload. 1200 bytes (a 1264-byte
+ * datagram) is the default; a path that carries less (a VPN with a 1280-byte MTU, say) gets smaller shards, down to
+ * the minimum, rather than fragmented datagrams. */
+#define PROTO_DEFAULT_SHARD_SIZE 1200
+#define PROTO_MIN_SHARD_SIZE 512
+#define PROTO_MAX_UDP_PAYLOAD 1472 /* what a client offers when it knows no limit: an Ethernet MTU */
+/* The shard size for datagrams of at most `max_udp_payload` bytes (0: no limit known): PROTO_DEFAULT_SHARD_SIZE, or
+ * less to fit, but never below PROTO_MIN_SHARD_SIZE. */
+unsigned proto_shard_size_for(unsigned max_udp_payload);
+
 enum { PROTO_PKT_FLAG_REPAIR = 1 };
 enum { PROTO_VFLAG_IDR = 1, PROTO_VFLAG_NEW_EPOCH = 2, PROTO_VFLAG_REFRESH = 4 };
 

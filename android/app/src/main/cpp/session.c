@@ -867,7 +867,10 @@ static int send_hello(struct session *s, struct net_ctl *ctl, uint16_t type)
 		h.codecs[h.n_codecs++] =
 			(struct proto_codec_offer){PROTO_CODEC_H264, s->codec_max_mhz[PROTO_CODEC_H264]};
 	h.max_touch_points = 10;
-	h.max_udp_payload = 1472;
+	{ /* what the path to the PC carries (a VPN may carry less than Wi-Fi); over USB nothing limits it */
+		unsigned path = s->usb_fd >= 0 ? 0 : net_path_udp_payload(ctl->fd);
+		h.max_udp_payload = (uint16_t)(path ? path : PROTO_MAX_UDP_PAYLOAD);
+	}
 	snprintf(h.app_version, sizeof h.app_version, "0.1");
 	uint8_t b[512];
 	int n = proto_hello_encode(&h, b, sizeof b);
@@ -1196,10 +1199,10 @@ static void *run(void *arg)
 	struct net_addr to;
 	memset(&to, 0, sizeof to);
 	if (s->usb_fd < 0) {
-		/* The peer of the control connection is where the video's datagrams go, in the datagram socket's family.
-		 * A connection this device accepted (a PC that found it on the network) comes in on Java's dual-stack
-		 * socket, so its peer may be an IPv4-mapped IPv6 address; net_addr_peer_for_udp() reads either family
-		 * and an IPv6 PC works too. */
+		/* The peer of the control connection is where the video's datagrams go, in the datagram socket's
+		 * family. A connection this device accepted (a PC that found it on the network) comes in on Java's
+		 * dual-stack socket, so its peer may be an IPv4-mapped IPv6 address; net_addr_peer_for_udp() reads
+		 * either family and an IPv6 PC works too. */
 		int e = ufd < 0 ? ufd : net_addr_peer_for_udp(cfd, su.udp_port, ufd, &to);
 		if (e) {
 			set_status(s, "cannot open the datagram socket to the PC: %s", strerror(-e));

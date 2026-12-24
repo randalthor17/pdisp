@@ -2,6 +2,7 @@
  * datagram socket's family, and comparing and printing addresses. The IPv6 socket cases skip on a system without IPv6;
  * the address helpers are checked on hand-made addresses either way. */
 #include "net.h"
+#include "proto.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -140,6 +141,25 @@ out:
 	close(lfd);
 }
 
+/* the UDP payload a connected socket's path carries: loopback's large MTU is capped at an Ethernet frame's payload; a
+ * socket with no IP peer has none */
+static void path_payload(void)
+{
+	int lfd = net_tcp_listen(0);
+	int cfd = net_tcp_connect("127.0.0.1", local_port(lfd));
+	CHECK(cfd >= 0);
+	CHECK(net_path_udp_payload(cfd) == PROTO_MAX_UDP_PAYLOAD);
+	close(cfd);
+	close(accept(lfd, NULL, NULL));
+	CHECK(net_path_udp_payload(lfd) == 0); /* listening: no peer */
+	close(lfd);
+	int sp[2];
+	CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sp) == 0); /* what the USB multiplexer hands out */
+	CHECK(net_path_udp_payload(sp[0]) == 0);
+	close(sp[0]);
+	close(sp[1]);
+}
+
 static bool never(void *u)
 {
 	(void)u;
@@ -187,6 +207,7 @@ int main(void)
 	address_helpers();
 	session_over("127.0.0.1", AF_INET);
 	connecting();
+	path_payload();
 	if (have_ipv6()) {
 		session_over("::1", AF_INET6);
 		/* an IPv4 client of a dual-stack listener: the PC sees it IPv4-mapped */

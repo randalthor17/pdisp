@@ -77,7 +77,8 @@ extension TLVs (`u16 type, u16 length, value`); unknown TLVs are skipped, which 
     list<u32> refresh_mhz                supported refresh rates in millihertz, e.g. 60000, 90000, 120000
     list<codec_offer> codecs             the video codecs the phone decodes in hardware (at least one): per entry `u8 codec` (1 = HEVC Main 8-bit, 4 = H.264 High; 2 = AV1, 3 = HEVC Main10 are reserved) and `u32 max_refresh_mhz`, the highest display rate in `refresh_mhz` that this codec's decoder holds on this phone (0: no limit known)
     u8  max_touch_points
-    u16 max_udp_payload                  largest UDP payload the phone will accept, at least 1200
+    u16 max_udp_payload                  largest UDP payload the phone will accept and its path to the PC carries
+                                         without fragmenting (from the route's MTU; 1472 when nothing limits it)
     string app_version
     u8  purpose                          0 connect (start a session; the key must be paired), 1 pair (only pair: no monitor is made); anything else is refused
 
@@ -92,7 +93,8 @@ extension TLVs (`u16 type, u16 length, value`); unknown TLVs are skipped, which 
     u32 refresh_mhz
     u8  codec                            the one the PC chose from the phone's list (see "Codec choice"): 1 = HEVC Main 8-bit, 4 = H.264 High
     u8  color_range, color_primaries, color_transfer, color_matrix    H.273 codes; v1: 0 (limited), 1, 13, 1
-    u16 shard_size                       bytes of video payload per UDP packet, at most max_udp_payload minus 64
+    u16 shard_size                       bytes of video payload per UDP packet: 1200, or max_udp_payload minus 64 when
+                                         that is less (never below 512); the PC also counts its own route's MTU
     u8  fec_percent                      initial parity overhead
     u32 bitrate_kbps, min_bitrate_kbps, max_bitrate_kbps
     u8  dpb_frames                       references the encoder retains (7 in v1, so up to 5 lost frames recover without an IDR)
@@ -430,7 +432,8 @@ seconds. Sent every second. Used to turn `capture_us` into glass-to-glass latenc
 1. **Packet overhead**: kept as specified (64 bytes per 1200-byte shard, 5.3%). Compaction can come later as a version-1 TLV-free change
    only if measurements show it matters.
 2. **FEC defaults**: 10% parity initially, adaptive between 0 and 30% from `loss_permille`.
-3. **Shard size**: 1200 bytes.
+3. **Shard size**: 1200 bytes by default; smaller when the path carries less (a 1280-byte VPN MTU gives 1168 over IPv6), down to 512,
+   so no video datagram is fragmented.
 4. **Input**: the redundant ordered event stream (section 3.8), not state snapshots.
 5. **Cursor**: drawn on the phone from CURSOR_POS and CURSOR_SHAPE.
 6. **Library sharing**: one C library, used from Kotlin through JNI.

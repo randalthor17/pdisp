@@ -11,6 +11,7 @@
 # EXPECT_CODEC (hevc or h264) and EXPECT_HZ: the codec and refresh rate the daemon must have chosen (the viewer's -M limits decide them).
 # EXPECT_SIZE (e.g. 1152x720): the daemon runs with a scaled coded picture (PDISP_DAEMON_ARGS="-s 50"). The pixel-exact pattern and stamp checks cannot hold
 # after scaling, so they are skipped; the decoded size, the decode statistics and a snapshot with real content are checked instead.
+# EXPECT_SHARD (e.g. 1168): the video shard size SETUP must carry, for a viewer that reports a small UDP payload (-U).
 set -u
 # PDISP_TEST_SLOW: the run is slowed by sanitizers, so the timing budgets are not checked (what is checked is that nothing breaks)
 if [ -n "${PDISP_TEST_SLOW:-}" ]; then MIN_FPS=1; MAX_P99_MS=100000; GLASS_MAX_MS=100000; MIN_DECODED=1; MAX_IDR=1000; unset MAX_FREEZE_MS MAX_GIVEN_UP; fi
@@ -87,6 +88,9 @@ if [ -n "${EXPECT_CODEC:-}" ]; then
 fi
 if [ -n "${EXPECT_HZ:-}" ]; then
 	grep -q "virtual output [0-9]*x[0-9]*@$EXPECT_HZ\\." "$dlog" || fail "the virtual output is not at $EXPECT_HZ Hz"
+fi
+if [ -n "${EXPECT_SHARD:-}" ]; then
+	grep -q "SETUP: .*, $EXPECT_SHARD-byte shards" "$vlog" || fail "SETUP did not carry $EXPECT_SHARD-byte shards"
 fi
 if [ -n "${EXPECT_SIZE:-}" ]; then
 	size=$(echo "$summary" | tr ' ' '\n' | grep "^final_size=" | head -1 | cut -d= -f2)

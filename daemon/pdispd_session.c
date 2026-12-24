@@ -477,6 +477,14 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 	}
 	LOG("phone '%s': %ux%u at %u dpi, %u refresh rates", hello.device_name, hello.native_width, hello.native_height,
 	    hello.density_dpi, hello.n_refresh);
+	/* datagrams that fit the path: the smaller of what the device says it takes and what this end's route carries
+	 * (a VPN's MTU, say); over USB only the device's figure counts */
+	unsigned udp_limit = hello.max_udp_payload, own_limit = x->usb_conn ? 0 : net_path_udp_payload(c->cfd);
+	if (own_limit && (!udp_limit || own_limit < udp_limit))
+		udp_limit = own_limit;
+	x->D.shard_size = proto_shard_size_for(udp_limit);
+	if (x->D.shard_size != PROTO_DEFAULT_SHARD_SIZE)
+		LOG("datagrams of at most %u bytes on this path: video shards of %u bytes", udp_limit, x->D.shard_size);
 	if (hello.proto_min > PROTO_VERSION || hello.proto_max < PROTO_VERSION) {
 		reject(ctl, 1, "no common protocol version");
 		return END_REJECTED;

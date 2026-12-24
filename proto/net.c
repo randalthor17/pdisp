@@ -309,6 +309,41 @@ const char *net_addr_str(const struct net_addr *a, char *out, size_t cap)
 	return out;
 }
 
+#ifndef IP_MTU
+#define IP_MTU 14 /* Linux, <linux/in.h>; not exposed under _POSIX_C_SOURCE alone */
+#endif
+#ifndef IPV6_MTU
+#define IPV6_MTU 24
+#endif
+
+unsigned net_path_udp_payload(int fd)
+{
+	struct sockaddr_storage local, peer;
+	socklen_t ll = sizeof local, pl = sizeof peer;
+	if (getsockname(fd, (struct sockaddr *)&local, &ll) < 0 || getpeername(fd, (struct sockaddr *)&peer, &pl) < 0)
+		return 0;
+	int mtu = 0;
+	socklen_t ml = sizeof mtu;
+	unsigned ip_hdr;
+	struct in_addr v4;
+	uint16_t port;
+	if (local.ss_family == AF_INET) {
+		if (getsockopt(fd, IPPROTO_IP, IP_MTU, &mtu, &ml) < 0)
+			return 0;
+		ip_hdr = 20;
+	} else if (local.ss_family == AF_INET6) {
+		if (getsockopt(fd, IPPROTO_IPV6, IPV6_MTU, &mtu, &ml) < 0)
+			return 0;
+		ip_hdr = as_ipv4(&peer, &v4, &port) ? 20 : 40; /* an IPv4-mapped peer travels as IPv4 */
+	} else {
+		return 0;
+	}
+	if (mtu <= (int)(ip_hdr + 8))
+		return 0;
+	unsigned payload = (unsigned)mtu - ip_hdr - 8;
+	return payload < PROTO_MAX_UDP_PAYLOAD ? payload : PROTO_MAX_UDP_PAYLOAD;
+}
+
 ssize_t net_sendto(int fd, const void *buf, size_t n, int flags, const struct net_addr *to)
 {
 	return sendto(fd, buf, n, flags, (const struct sockaddr *)&to->sa, to->len);

@@ -605,6 +605,9 @@ static void usage(const char *argv0)
 		"  -F CODECS     the codecs to say this viewer can decode: hevc (default), h264 or hevc,h264\n"
 		"  -M LIMITS     the highest rate each codec is said to hold, e.g. hevc=60,h264=120 (default: no "
 		"limit); the PC picks codec and rate together\n"
+		"  -U bytes      the largest UDP payload to report in HELLO (default: what the path to the PC carries, "
+		"at "
+		"most 1472)\n"
 		"  -L pct        drop this percentage of incoming datagrams at random\n"
 		"  -B hz:pct     drop this percentage of incoming datagrams while the stream is faster than hz (a "
 		"phone that cannot keep up)\n"
@@ -651,8 +654,12 @@ int main(int argc, char **argv)
 	bool pair_only = false;
 	double change_after = 0;
 	unsigned change_w = 0, change_h = 0;
-	while ((opt = getopt(argc, argv, "W:H:r:D:S:o:cGg:wL:B:K:X:i:j:J:q:C:F:M:IPQvh")) != -1) {
+	unsigned max_udp = 0; /* -U: the largest UDP payload to report; 0 = what the path carries */
+	while ((opt = getopt(argc, argv, "W:H:r:D:S:o:cGg:wL:B:K:X:i:j:J:q:C:F:M:U:IPQvh")) != -1) {
 		switch (opt) {
+		case 'U':
+			max_udp = (unsigned)atoi(optarg);
+			break;
 		case 'W':
 			nw = (unsigned)atoi(optarg);
 			break;
@@ -892,7 +899,10 @@ int main(int argc, char **argv)
 		hello.codecs[hello.n_codecs++] = (struct proto_codec_offer){PROTO_CODEC_H264, limit_h264};
 	hello.max_touch_points = 10;
 	hello.purpose = pair_only ? PROTO_PURPOSE_PAIR : PROTO_PURPOSE_CONNECT;
-	hello.max_udp_payload = 1472;
+	{ /* what the path to the PC carries; -U overrides it (tests) */
+		unsigned path = net_path_udp_payload(cfd);
+		hello.max_udp_payload = (uint16_t)(max_udp ? max_udp : path ? path : PROTO_MAX_UDP_PAYLOAD);
+	}
 	snprintf(hello.app_version, sizeof hello.app_version, "test");
 	uint8_t b[2048];
 	int n = proto_hello_encode(&hello, b, sizeof b);
@@ -947,9 +957,10 @@ int main(int argc, char **argv)
 		LOG("remembered this PC");
 	V.drop_rate = drop_pct / 100.0 + (V.hot_hz_mhz && su.params.refresh_mhz > V.hot_hz_mhz ? V.hot_drop : 0);
 	g_codec = su.params.codec;
-	LOG("SETUP: %s, %ux%u@%.3f, session %08x, %u kbit/s, %u bytes of parameter sets",
+	LOG("SETUP: %s, %ux%u@%.3f, session %08x, %u kbit/s, %u bytes of parameter sets, %u-byte shards",
 	    g_codec == PROTO_CODEC_H264 ? "h264" : "hevc", su.params.width, su.params.height,
-	    su.params.refresh_mhz / 1000.0, su.session_id, su.params.bitrate_kbps, su.params.param_sets_len);
+	    su.params.refresh_mhz / 1000.0, su.session_id, su.params.bitrate_kbps, su.params.param_sets_len,
+	    su.params.shard_size);
 
 	if (V.window && SDL_Init(SDL_INIT_VIDEO) != 0) {
 		fprintf(stderr, "cannot initialise SDL: %s\n", SDL_GetError());

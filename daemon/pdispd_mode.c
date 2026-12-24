@@ -139,7 +139,7 @@ void make_params(struct pdispd *x, struct proto_stream_params *p)
 	p->color_primaries = 1;
 	p->color_transfer = 13;
 	p->color_matrix = 1;
-	p->shard_size = 1200;
+	p->shard_size = (uint16_t)(x->D.shard_size ? x->D.shard_size : PROTO_DEFAULT_SHARD_SIZE);
 	p->fec_percent = 10;
 	p->bitrate_kbps = x->C.bitrate;
 	p->min_bitrate_kbps = 2000;
@@ -154,7 +154,7 @@ int make_sender(struct pdispd *x)
 		vsend_destroy(x->D.vs);
 	struct vsend_config vc = {.session_id = x->D.session_id,
 				  .epoch = x->D.epoch,
-				  .shard_size = 1200,
+				  .shard_size = x->D.shard_size ? x->D.shard_size : PROTO_DEFAULT_SHARD_SIZE,
 				  .bitrate_kbps = x->C.bitrate,
 				  .min_bitrate_kbps = 2000,
 				  .max_bitrate_kbps = x->C.max_bitrate,

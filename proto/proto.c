@@ -180,6 +180,15 @@ int proto_ctl_frame_parse(const uint8_t *buf, size_t len, uint16_t *type, const 
 
 /* ---- control messages */
 
+unsigned proto_shard_size_for(unsigned max_udp_payload)
+{
+	if (!max_udp_payload || max_udp_payload >= PROTO_DEFAULT_SHARD_SIZE + PROTO_PKT_OVERHEAD)
+		return PROTO_DEFAULT_SHARD_SIZE;
+	if (max_udp_payload <= PROTO_MIN_SHARD_SIZE + PROTO_PKT_OVERHEAD)
+		return PROTO_MIN_SHARD_SIZE;
+	return max_udp_payload - PROTO_PKT_OVERHEAD;
+}
+
 int proto_hello_encode(const struct proto_hello *m, uint8_t *out, size_t cap)
 {
 	if (m->n_refresh > PROTO_MAX_RATES || m->n_codecs > PROTO_MAX_CODECS || m->orientation > 3)

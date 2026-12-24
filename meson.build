@@ -409,6 +409,15 @@ if build_integration
     timeout: 120,
     suite: 'integration')
 
+  # a device on a 1280-byte MTU path (a VPN over IPv6: 1232 bytes of UDP payload) gets datagrams that fit it, not fragments
+  test('m4 loopback through the real pipeline (1280-byte MTU path)', m4_loopback,
+    args: [pdispd, pdisp_view, pdisp_pattern, meson.current_build_dir() / 'm4-artifacts-mtu1280', '-U', '1232'],
+    env: {'EXPECT_SHARD': '1168'},
+    protocol: 'exitcode',
+    is_parallel: false,
+    timeout: 120,
+    suite: 'integration')
+
   m15_disconnect = find_program('tests/m15_disconnect_check.sh')
   test('m15 the PC says why a session ended', m15_disconnect,
     args: [pdispd, pdisp_view, pdisp_ctl, meson.current_build_dir() / 'm15-disconnect-artifacts'],

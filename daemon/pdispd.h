@@ -106,6 +106,7 @@ struct daemon {
 	struct encoder *enc;
 	struct vsend *vs;
 	unsigned width, height, refresh_mhz;
+	unsigned shard_size; /* video payload per datagram, fitted to the device's and this PC's path (serve) */
 	uint32_t session_id;
 	uint8_t epoch;
 	bool streaming;

@@ -15,7 +15,7 @@ static int failures;
 		}                                                                                                      \
 	} while (0)
 
-#define S 1200u
+static unsigned S = PROTO_DEFAULT_SHARD_SIZE; /* the shard size under test: the default, then smaller ones (main) */
 #define PKT (PROTO_PKT_HDR_SIZE + PROTO_VIDEO_HDR_SIZE + S)
 #define SESSION 0xabcdef01u
 
@@ -515,6 +515,21 @@ int main(void)
 	test_window_and_late();
 	test_statistics();
 	test_fuzz();
+	/* a path with a small MTU gets smaller shards (proto_shard_size_for): the round trips, loss repair and the
+	 * fuzzer must hold for those too; the geometry and repair checks above count shards and blocks for the default
+	 */
+	const unsigned smaller[] = {1168, PROTO_MIN_SHARD_SIZE};
+	for (unsigned i = 0; i < sizeof smaller / sizeof smaller[0]; i++) {
+		S = smaller[i];
+		int before = failures;
+		test_sizes_in_order();
+		test_loss_within_parity();
+		test_duplicates_and_reorder();
+		test_window_and_late();
+		test_fuzz();
+		if (failures != before)
+			fprintf(stderr, "(the failures above are with %u-byte shards)\n", S);
+	}
 	if (failures) {
 		fprintf(stderr, "%d check(s) failed\n", failures);
 		return 1;

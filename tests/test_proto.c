@@ -650,8 +650,22 @@ static void test_fuzz(void)
 	fuzz_one(b, (size_t)n, dec_frame);
 }
 
+/* the shard size for a path's UDP payload limit: the default when it fits, smaller to fit, never below the minimum */
+static void test_shard_size(void)
+{
+	CHECK(proto_shard_size_for(0) == PROTO_DEFAULT_SHARD_SIZE); /* no limit known */
+	CHECK(proto_shard_size_for(PROTO_MAX_UDP_PAYLOAD) == PROTO_DEFAULT_SHARD_SIZE);
+	CHECK(proto_shard_size_for(PROTO_DEFAULT_SHARD_SIZE + PROTO_PKT_OVERHEAD) == PROTO_DEFAULT_SHARD_SIZE);
+	CHECK(proto_shard_size_for(PROTO_DEFAULT_SHARD_SIZE + PROTO_PKT_OVERHEAD - 1) == PROTO_DEFAULT_SHARD_SIZE - 1);
+	CHECK(proto_shard_size_for(1280 - 40 - 8) == 1168); /* a 1280-byte MTU over IPv6 */
+	CHECK(proto_shard_size_for(1280 - 20 - 8) == 1188); /* the same over IPv4 */
+	CHECK(proto_shard_size_for(PROTO_MIN_SHARD_SIZE + PROTO_PKT_OVERHEAD) == PROTO_MIN_SHARD_SIZE);
+	CHECK(proto_shard_size_for(100) == PROTO_MIN_SHARD_SIZE); /* nonsense is not followed below the minimum */
+}
+
 int main(void)
 {
+	test_shard_size();
 	test_vectors();
 	test_roundtrips();
 	test_truncation();
