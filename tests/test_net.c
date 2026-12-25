@@ -1,6 +1,6 @@
 /* Tests for the socket helpers: listening and connecting over IPv4 and IPv6, the datagram peer of a session in the
- * datagram socket's family, and comparing and printing addresses. The IPv6 socket cases skip on a system without IPv6;
- * the address helpers are checked on hand-made addresses either way. */
+ * datagram socket's family, and comparing and printing addresses. The IPv6 socket cases skip on a system without IPv6
+ * (fail, with PDISP_REQUIRE_IPV6 set); the address helpers are checked on hand-made addresses either way. */
 #include "net.h"
 #include "proto.h"
 
@@ -9,6 +9,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -212,6 +213,9 @@ int main(void)
 		session_over("::1", AF_INET6);
 		/* an IPv4 client of a dual-stack listener: the PC sees it IPv4-mapped */
 		session_over("127.0.0.1", AF_INET);
+	} else if (getenv("PDISP_REQUIRE_IPV6")) { /* CI: a runner with IPv6 must run these cases, not skip them */
+		fprintf(stderr, "PDISP_REQUIRE_IPV6 is set, but this system has no IPv6\n");
+		failures++;
 	} else {
 		printf("no IPv6 on this system: the IPv6 socket cases are skipped\n");
 		/* the fallback: the sockets are IPv4, and an IPv6 peer cannot be reached from one */

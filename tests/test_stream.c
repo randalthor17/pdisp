@@ -290,6 +290,8 @@ static void encode_frame(struct sim *s, uint32_t size_hint)
 	if (size < 200)
 		size = 200;
 	uint8_t *buf = malloc(size);
+	if (!buf) /* also tells gcc 13 under the sanitizers that buf holds `size` bytes (-Wstringop-overflow) */
+		abort();
 	uint64_t truth = hash2(ref == PROTO_NO_REF ? 0 : s->truth[ref], id);
 	memcpy(buf, &id, 4);
 	memcpy(buf + 4, &ref, 4);
