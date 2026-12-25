@@ -33,7 +33,12 @@ start_case() {
 	timeout 60 "$viewer" 127.0.0.1 "$PORT" -i "$art/phone" -S 40 >"$art/viewer.log" 2>&1 &
 	vpid=$!
 	i=0; while [ $i -lt 75 ] && ! grep -q "first packet from the daemon" "$art/viewer.log"; do
-		kill -0 "$vpid" 2>/dev/null || fail "$1: the viewer exited before streaming"; sleep 0.2; i=$((i + 1)); done
+		if ! kill -0 "$vpid" 2>/dev/null; then
+			# the daemon opens evdi and the encoder when a device connects, not at start (as m14 checks)
+			grep -q "no free evdi\|cannot open a hevc encoder" "$art/daemon.log" && skip "no VAAPI HEVC encoder or no evdi device"
+			fail "$1: the viewer exited before streaming"
+		fi
+		sleep 0.2; i=$((i + 1)); done
 	grep -q "first packet from the daemon" "$art/viewer.log" || fail "$1: the stream never started"
 }
 # wait_viewer <name>: the viewer ends because the session did

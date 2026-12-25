@@ -34,6 +34,8 @@ echo "-- 1. a connected phone: the brightness reads as 100"
 phone 30
 i=0; bus=
 while [ $i -lt 50 ]; do grep -q "virtual output" "$art/daemon.log" && bus=$(bus_of) && [ -n "$bus" ] && break; sleep 0.2; i=$((i + 1)); done
+# the daemon opens evdi and the encoder when a device connects, not at start (as m14 checks)
+[ -n "$bus" ] || ! grep -q "no free evdi\|cannot open a hevc encoder" "$art/daemon.log" || skip "no VAAPI HEVC encoder or no evdi device"
 [ -n "$bus" ] || fail "no virtual output / no I2C bus for it"
 [ -r "/dev/i2c-$bus" ] && [ -w "/dev/i2c-$bus" ] || skip "no access to /dev/i2c-$bus (the i2c group)"
 sleep 1
