@@ -85,7 +85,7 @@ Install the APK (`android/build.sh` builds `android/app/build/outputs/apk/debug/
 Developer options and USB debugging are **not** needed.
 
 - **Wi-Fi**: open the app: the PC appears under "Found on your network" (it announces itself over mDNS, `docs/discovery.md`). Tap it. If it is not found (another network, or mDNS blocked), tap Add a PC and type its address. The first time, a notification on the PC asks whether to allow the device; the code it shows
-  must match the code on the device's screen. Later, tap the PC in the list. The screens are described in `docs/app.md`. "Allow always" remembers the device (`pdisp keys list` and `pdisp keys remove` manage them).
+  must match the code on the device's screen. Later, tap the PC in the list. The screens are described in `docs/app.md`. Pairing (the **Pair** button) remembers the device; a connection of a paired device is asked again every time (`pdisp keys list` and `pdisp keys remove` manage them).
 - **USB**: plug the cable in. The PC switches the device into accessory mode and Android offers to open pdisp: accept. The USB mode did not have to
   be File transfer on the two devices tried (charging only worked, with USB debugging on or off); a phone that hides itself until the user allows data was not
   available. See `docs/usb.md` for the modes measured and what to do if nothing happens.
