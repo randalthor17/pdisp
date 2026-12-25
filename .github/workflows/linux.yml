@@ -43,7 +43,9 @@ jobs:
       - name: Install the daemon's and the test client's dependencies
         if: matrix.deps
         run: |
-          sudo apt-get install -y -q libevdi-dev libdrm-dev libva-dev libusb-1.0-0-dev libwayland-dev wayland-protocols \
+          # no recommends: libevdi-dev recommends evdi-dkms, whose kernel module does not build on the runner's kernel
+          # (nor is it needed: the checks that use evdi skip here)
+          sudo apt-get install -y -q --no-install-recommends libevdi-dev libdrm-dev libva-dev libusb-1.0-0-dev libwayland-dev wayland-protocols \
             zlib1g-dev libsdl2-dev libavcodec-dev libavutil-dev libswscale-dev
           # Ubuntu's libevdi-dev ships no pkg-config file (nix/libevdi.nix writes the same one)
           mkdir -p "$RUNNER_TEMP/pkgconfig"
