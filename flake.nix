@@ -10,7 +10,7 @@
       # The Android toolchain is unfree (SDK licences), so it lives in its own shell: `nix develop .#android`
       apkgs = import nixpkgs { inherit system; config = { allowUnfree = true; android_sdk.accept_license = true; }; };
       androidsdk = (apkgs.androidenv.composeAndroidPackages {
-        platformVersions = [ "36" ];
+        platformVersions = [ "37" ];
         buildToolsVersions = [ "36.0.0" ];
         includeNDK = true;
         ndkVersions = [ "27.2.12479018" ];
@@ -41,7 +41,7 @@
 
       devShells.${system} = {
       android = apkgs.mkShell {
-        packages = [ apkgs.jdk17 apkgs.gradle androidsdk apkgs.meson apkgs.ninja ];
+        packages = [ apkgs.jdk17 apkgs.gradle_9 androidsdk apkgs.meson apkgs.ninja ];
         ANDROID_HOME = "${androidsdk}/libexec/android-sdk";
         ANDROID_SDK_ROOT = "${androidsdk}/libexec/android-sdk";
         ANDROID_NDK_ROOT = "${androidsdk}/libexec/android-sdk/ndk-bundle";
