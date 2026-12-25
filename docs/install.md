@@ -23,7 +23,7 @@ services.pdisp = {
   enable = true;
   openFirewall = true;      # only for connecting over Wi-Fi; a USB cable needs no port
   # usb = true;             # default: also look for a cable (pdispd -u -W: the network stays on too)
-  # evdiDevices = 1;        # virtual displays that can be connected at once
+  # evdiDevices = 2;        # virtual displays that can be connected at once (and the daemon's -D)
   # extraArgs = [ "-R" "90" ];   # pdispd options, see `pdispd -h`
 };
 ```
@@ -72,7 +72,7 @@ accessory whose app is not running (it never answers) is dropped as soon as a ne
    header, libdrm, libva, libusb-1.0, wayland, zlib, ffmpeg libraries and SDL2). This installs `pdispd`, `pdisp` (the command line), `pdisp-pair-prompt`, the udev rule, the
    niri snippet (`share/pdisp/pdisp.kdl`) and a systemd user unit (`lib/systemd/user/pdispd.service`).
 2. **evdi**: install the evdi kernel module for your kernel (DKMS) and load it with a device already created:
-   `echo evdi > /etc/modules-load.d/evdi.conf` and `echo "options evdi initial_device_count=1" > /etc/modprobe.d/evdi.conf`.
+   `echo evdi > /etc/modules-load.d/evdi.conf` and `echo "options evdi initial_device_count=2" > /etc/modprobe.d/evdi.conf` (one per device that can be connected at once; `pdispd -D N` sets how many the daemon serves, 2 by default, and a device that finds no free display is refused with reason 3).
 3. **udev**: copy `70-pdisp.rules` to `/etc/udev/rules.d/`, then `udevadm control --reload`, and replug the phone.
 4. **Firewall** (Wi-Fi only): allow TCP and UDP port 47110 from your LAN, for example `ufw allow from 192.168.0.0/24 to any port 47110`, and UDP 5353 for discovery (`ufw allow from 192.168.0.0/24 to any port 5353 proto udp`).
 5. **Service**: `systemctl --user enable --now pdispd`. Change the options with `systemctl --user edit pdispd`.

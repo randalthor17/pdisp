@@ -57,7 +57,7 @@ static void wake(void)
 
 static void send_line(struct client *c, const char *json)
 {
-	char line[4096];
+	char line[8192];
 	int n = snprintf(line, sizeof line, "%s\n", json);
 	if (n <= 0 || n >= (int)sizeof line)
 		return;
@@ -73,6 +73,34 @@ static void broadcast(const char *json, bool pairing_only)
 			send_line(&G.cl[i], json);
 }
 
+/* The fields of a session, in the object that was just begun. */
+static void session_fields(struct jw *w, const struct ctl_session *s)
+{
+	jw_str(w, "device", s->device);
+	jw_str(w, "transport", s->transport);
+	jw_str(w, "codec", s->codec);
+	jw_int(w, "width", s->width);
+	jw_int(w, "height", s->height);
+	jw_int(w, "coded_width", s->coded_width);
+	jw_int(w, "coded_height", s->coded_height);
+	jw_num(w, "refresh_hz", s->refresh_hz);
+	jw_num(w, "seconds", s->session_secs);
+	jw_num(w, "fps", s->fps);
+	jw_num(w, "bitrate_mbps", s->bitrate_mbps);
+	jw_num(w, "queue_ms", s->queue_ms);
+	jw_num(w, "phone_queue_ms", s->phone_queue_ms);
+	jw_num(w, "phone_decode_ms", s->phone_decode_ms);
+	jw_int(w, "frames_lost", (long long)s->frames_lost);
+	jw_int(w, "idr_frames", (long long)s->idr_frames);
+	jw_int(w, "repair_packets", (long long)s->repair_packets);
+}
+
+static void monitor_fields(struct jw *w, const struct ctl_session *s)
+{
+	jw_str(w, "connector", s->connector);
+	jw_bool(w, "grace", s->grace);
+}
+
 static const char *state_json(char *out, size_t cap, const struct ctl_state *s)
 {
 	struct jw w;
@@ -83,37 +111,47 @@ static const char *state_json(char *out, size_t cap, const struct ctl_state *s)
 	jw_bool(&w, "net", s->net);
 	jw_int(&w, "port", s->port);
 	jw_str(&w, "usb_state", s->usb_state);
-	if (s->session) {
+	const struct ctl_session *first_session = NULL, *first_monitor = NULL;
+	for (int i = 0; i < CTL_MAX_SESSIONS; i++) {
+		if (s->sess[i].used && s->sess[i].session && !first_session)
+			first_session = &s->sess[i];
+		if (s->sess[i].used && s->sess[i].monitor && !first_monitor)
+			first_monitor = &s->sess[i];
+	}
+	if (first_session) {
 		jw_obj_member(&w, "session");
-		jw_str(&w, "device", s->device);
-		jw_str(&w, "transport", s->transport);
-		jw_str(&w, "codec", s->codec);
-		jw_int(&w, "width", s->width);
-		jw_int(&w, "height", s->height);
-		jw_int(&w, "coded_width", s->coded_width);
-		jw_int(&w, "coded_height", s->coded_height);
-		jw_num(&w, "refresh_hz", s->refresh_hz);
-		jw_num(&w, "seconds", s->session_secs);
-		jw_num(&w, "fps", s->fps);
-		jw_num(&w, "bitrate_mbps", s->bitrate_mbps);
-		jw_num(&w, "queue_ms", s->queue_ms);
-		jw_num(&w, "phone_queue_ms", s->phone_queue_ms);
-		jw_num(&w, "phone_decode_ms", s->phone_decode_ms);
-		jw_int(&w, "frames_lost", (long long)s->frames_lost);
-		jw_int(&w, "idr_frames", (long long)s->idr_frames);
-		jw_int(&w, "repair_packets", (long long)s->repair_packets);
+		session_fields(&w, first_session);
 		jw_obj_end(&w);
 	} else {
 		jw_null(&w, "session");
 	}
-	if (s->monitor) {
+	if (first_monitor) {
 		jw_obj_member(&w, "monitor");
-		jw_str(&w, "connector", s->connector);
-		jw_bool(&w, "grace", s->grace);
+		monitor_fields(&w, first_monitor);
 		jw_obj_end(&w);
 	} else {
 		jw_null(&w, "monitor");
 	}
+	jw_arr_begin(&w, "sessions"); /* all of them: the ones above are the first */
+	for (int i = 0; i < CTL_MAX_SESSIONS; i++) {
+		const struct ctl_session *e = &s->sess[i];
+		if (!e->used)
+			continue;
+		jw_obj_begin(&w);
+		jw_int(&w, "id", i);
+		jw_bool(&w, "connected", e->session);
+		if (e->session)
+			session_fields(&w, e);
+		if (e->monitor) {
+			jw_obj_member(&w, "monitor");
+			monitor_fields(&w, e);
+			jw_obj_end(&w);
+		} else {
+			jw_null(&w, "monitor");
+		}
+		jw_obj_end(&w);
+	}
+	jw_arr_end(&w);
 	jw_obj_member(&w, "config");
 	jw_int(&w, "refresh_cap_hz", s->refresh_cap_hz);
 	jw_int(&w, "bitrate_kbps", s->bitrate_kbps);
@@ -121,6 +159,7 @@ static const char *state_json(char *out, size_t cap, const struct ctl_state *s)
 	jw_int(&w, "grace_secs", s->grace_secs);
 	jw_int(&w, "refine_frames", s->refine_frames);
 	jw_int(&w, "coded_scale_percent", s->coded_scale_percent);
+	jw_int(&w, "max_devices", s->max_devices);
 	jw_str(&w, "codecs", s->codecs);
 	jw_bool(&w, "discovery", s->discovery);
 	jw_bool(&w, "usb_enabled", s->usb_enabled);
@@ -164,7 +203,7 @@ static void reply(struct client *c, const struct jobj *req, const char *cmd, boo
 
 static void send_state(struct client *c)
 {
-	char b[2048];
+	char b[8192]; /* up to CTL_MAX_SESSIONS sessions */
 	pthread_mutex_lock(&G.mu);
 	struct ctl_state s = G.st;
 	bool valid = G.st_valid;
@@ -211,7 +250,7 @@ static void handle_line(struct client *c, const char *line)
 		reply(c, &req, cmd, true, NULL, NULL);
 	} else if (!strcmp(cmd, "disconnect")) {
 		if (G.ops.disconnect)
-			G.ops.disconnect(G.ops.user);
+			G.ops.disconnect(G.ops.user, (int)json_get_int(&req, "id", -1)); /* -1: every session */
 		reply(c, &req, cmd, true, NULL, NULL);
 	} else if (!strcmp(cmd, "pair_answer")) {
 		long long id = json_get_int(&req, "id", -1);
@@ -421,7 +460,7 @@ static void *thread_main(void *arg)
 		if (done[0])
 			broadcast(done, true);
 		if (valid) {
-			char b[2048];
+			char b[8192];
 			const char *j = state_json(b, sizeof b, &s);
 			struct timespec now;
 			clock_gettime(CLOCK_MONOTONIC, &now);
@@ -534,10 +573,15 @@ void control_publish(const struct ctl_state *s)
 	if (!G.running)
 		return;
 	pthread_mutex_lock(&G.mu);
-	bool changed = !G.st_valid || s->session != G.st.session || s->monitor != G.st.monitor ||
-		       strcmp(s->device, G.st.device) || strcmp(s->usb_state, G.st.usb_state) ||
-		       s->grace != G.st.grace || s->width != G.st.width || s->height != G.st.height ||
-		       s->coded_width != G.st.coded_width || s->coded_height != G.st.coded_height;
+	bool changed = !G.st_valid || strcmp(s->usb_state, G.st.usb_state);
+	for (int i = 0; i < CTL_MAX_SESSIONS && !changed;
+	     i++) { /* what a client shows changes with these; the live numbers (fps, queue) alone do not */
+		const struct ctl_session *n = &s->sess[i], *o = &G.st.sess[i];
+		changed = n->used != o->used || n->session != o->session || n->monitor != o->monitor ||
+			  n->grace != o->grace || strcmp(n->device, o->device) || n->width != o->width ||
+			  n->height != o->height || n->coded_width != o->coded_width ||
+			  n->coded_height != o->coded_height;
+	}
 	G.st = *s;
 	G.st_valid = true;
 	if (changed)

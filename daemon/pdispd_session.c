@@ -187,6 +187,8 @@ void on_brightness(unsigned percent, void *user)
 {
 	struct pdispd *x = user;
 	x->brightness = (int)percent;
+	__atomic_store_n(&x->root->brightness, (int)percent,
+			 __ATOMIC_RELAXED); /* the next device to connect is told too */
 	LOG("brightness set to %u %% by the host", percent);
 }
 
@@ -229,6 +231,28 @@ void refuse_busy(struct pdispd *x)
 	reject(&c, 3, "this PC is already serving another device");
 	shutdown(fd, SHUT_WR); /* the REJECT is delivered before the close */
 	net_ctl_close(&c);
+}
+
+/* A datagram from the phone: from the socket of the port, or, in -D mode, the message the router forwarded (the
+ * sender's address, then the datagram). */
+ssize_t udp_recv(struct pdispd *x, int fd, void *buf, size_t cap, struct sockaddr_in *from)
+{
+	if (!x->routed) {
+		socklen_t fl = sizeof *from;
+		return recvfrom(fd, buf, cap, 0, (struct sockaddr *)from, &fl);
+	}
+	uint8_t m[sizeof *from + 2400];
+	ssize_t n = recv(fd, m, sizeof m, 0);
+	if (n < (ssize_t)sizeof *from) {
+		errno = n < 0 ? errno : EAGAIN;
+		return -1;
+	}
+	memcpy(from, m, sizeof *from);
+	n -= (ssize_t)sizeof *from;
+	if ((size_t)n > cap)
+		n = (ssize_t)cap;
+	memcpy(buf, m + sizeof *from, (size_t)n);
+	return n;
 }
 
 /* a datagram to the phone: sendto() on the network, plain send() on the connected USB socket */
@@ -321,13 +345,16 @@ int acquire_peer(struct pdispd *x, struct conn *c, uint64_t deadline_us)
 			} else {
 				service_display(x);
 			}
-			if (x->C.usb && !atomic_load(&x->usb_on)) {
+			if (x->C.usb && !atomic_load(&x->root->usb_on)) {
 				ctl_set_usb_state(x, "off"); /* switched off: no cable is looked for */
 				if (x->lfd < 0)
 					poll(NULL, 0,
 					     200); /* a cable is all this daemon serves: nothing else to wait on */
+			} else if (x->C.usb && atomic_load(&x->root->usb_sessions)) {
+				if (x->lfd < 0)
+					poll(NULL, 0, 200); /* the one cable is in use: nothing to look for */
 			} else if (x->C.usb) {
-				if (!strcmp(x->cs.usb_state, "off"))
+				if (!strcmp(x->root->cs.usb_state, "off"))
 					ctl_set_usb_state(x, "waiting"); /* just switched on */
 				int rd, wr;
 				int e = usblink_open(x->lfd >= 0 ? 300 : 500, x->C.usb_vid,
@@ -359,25 +386,32 @@ int acquire_peer(struct pdispd *x, struct conn *c, uint64_t deadline_us)
 			}
 		}
 		net_ctl_init(&c->ctl, c->cfd);
-		if (x->usb_conn && x->lfd >= 0 && !x->C.insecure) {
-			/* A cable whose app is not running sends nothing: do not keep a network device waiting behind
-			 * it for the whole handshake timeout. */
-			bool alive = false, net_waiting = false;
-			for (int waited = 0; waited < 10000 && !alive && !net_waiting; waited += 200) {
+		if (x->usb_conn && !x->C.insecure) {
+			/* A cable whose app has not asked for anything sends nothing (the app talks over the cable only
+			 * when the user taps Pair or Connect over USB): wait for it as long as the cable is there, but
+			 * not in front of a network device or a connection the PC's user started. */
+			bool alive = false;
+			const char *why = NULL;
+			while (!alive && !why) {
 				if (pdispd_stop) {
 					conn_close(c);
 					return -ECANCELED;
 				}
+				discovery_apply(x);
 				struct pollfd pw[2] = {{.fd = c->cfd, .events = POLLIN},
 						       {.fd = x->lfd, .events = POLLIN}};
 				poll(pw, 2, 200);
 				service_display(x);
 				alive = pw[0].revents != 0;
-				net_waiting = (pw[1].revents & POLLIN) != 0;
+				if (pw[1].revents & POLLIN)
+					why = "a network device is waiting: leaving the silent USB peer";
+				else if (initiate_pending(x))
+					why = "a connection the PC started is waiting: leaving the silent USB peer";
+				else if (usblink_gone(c->link))
+					why = "the cable was unplugged";
 			}
 			if (!alive) {
-				LOG(net_waiting ? "a network device is waiting: leaving the silent USB peer"
-						: "a peer failed the handshake (no answer over USB): dropped");
+				LOG("%s", why);
 				conn_close(c);
 				continue;
 			}
@@ -486,7 +520,7 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 			reject(ctl, 2, "pairing needs the secure protocol");
 		else
 			pair_device(x, ctl, &c->dev, x->ks_path);
-		return END_REJECTED; /* nobody was served: a monitor kept for a lost device is as it was */
+		return END_PAIRED; /* nobody was served: a monitor kept for a lost device is as it was */
 	}
 	if (!x->C.insecure && !c->consented &&
 	    !authorize_connect(x, ctl, &c->dev, x->ks_path)) /* consented: the PC's user started it */
@@ -569,14 +603,26 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 	x->D.dump_path = getenv("PDISP_DUMP_FRAME");
 
 	/* ---- SETUP */
-	x->D.session_id = (uint32_t)(net_now_us() * 2654435761u) ^ (uint32_t)getpid();
-	int ufd = c->ufd;
-	if (!x->usb_conn) {
+	x->D.session_id =
+		(uint32_t)(net_now_us() * 2654435761u) ^ (uint32_t)getpid() ^ ((uint32_t)x->slot * 0x9e3779b1u);
+	if (!x->D.session_id)
+		x->D.session_id = 1;
+	int ufd = c->ufd, sfd = c->ufd; /* where datagrams are read, and where they are sent from */
+	x->routed = !x->usb_conn && x->root->shared_ufd >= 0 && x->sess_fd >= 0;
+	if (x->routed) {
+		ufd = x->sess_fd;
+		sfd = x->root->shared_ufd;
+		uint8_t junk[2400];
+		while (recv(ufd, junk, sizeof junk, MSG_DONTWAIT) >= 0) /* what an earlier session left */
+			;
+		atomic_store(&x->route_id, x->D.session_id);
+	} else if (!x->usb_conn) {
 		ufd = net_udp_bind(x->C.port);
 		if (ufd < 0) {
 			LOG("cannot bind UDP port %u: %s", x->C.port, strerror(-ufd));
 			return END_REJECTED;
 		}
+		sfd = ufd;
 		c->ufd = ufd;
 	}
 	struct proto_setup su;
@@ -608,7 +654,8 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 			uint8_t b[2048];
 			struct sockaddr_in from;
 			socklen_t fl = sizeof from;
-			ssize_t n = recvfrom(ufd, b, sizeof b, 0, (struct sockaddr *)&from, &fl);
+			ssize_t n = udp_recv(x, ufd, b, sizeof b, &from);
+			(void)fl;
 			if (n > 0 && !x->C.insecure) {
 				int o = sec_udp_open(&x->secudp, b, (size_t)n);
 				n = o < 0 ? -1 : o;
@@ -665,7 +712,7 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 			end = END_STOP;
 			break;
 		}
-		x->D.send_fd = ufd;
+		x->D.send_fd = sfd;
 		x->D.send_peer = peer;
 		uint64_t now = net_now_us();
 		if (x->D.iv_pass_start_us && now - x->D.iv_pass_start_us > x->D.iv_loop_max_us)
@@ -716,7 +763,8 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 		for (;;) { /* feedback, time requests and other packets from the phone */
 			struct sockaddr_in from;
 			socklen_t fl = sizeof from;
-			ssize_t n = recvfrom(ufd, pkt, sizeof pkt, 0, (struct sockaddr *)&from, &fl);
+			ssize_t n = udp_recv(x, ufd, pkt, sizeof pkt, &from);
+			(void)fl;
 			if (n < 0)
 				break;
 			if (!x->C.insecure) { /* anything that does not authenticate (or is a replay) never reaches the
@@ -745,14 +793,14 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 									    (size_t)bn, rp, sizeof rp)
 							: -1;
 					if (rn > 0)
-						udp_send(x, ufd, rp, (size_t)rn, peer);
+						udp_send(x, sfd, rp, (size_t)rn, peer);
 				}
 				continue;
 			}
 			struct proto_pkt_hdr ih;
 			if (proto_pkt_hdr_read(pkt, (size_t)n, &ih) == 0 && ih.type == PROTO_PKT_INPUT &&
 			    ih.session_id == x->D.session_id) {
-				handle_input(x, pkt + PROTO_PKT_HDR_SIZE, (size_t)n - PROTO_PKT_HDR_SIZE, ufd, peer);
+				handle_input(x, pkt + PROTO_PKT_HDR_SIZE, (size_t)n - PROTO_PKT_HDR_SIZE, sfd, peer);
 				continue;
 			}
 			vsend_on_packet(x->D.vs, pkt, (size_t)n, now);
@@ -914,7 +962,7 @@ enum end_reason serve(struct pdispd *x, struct conn *c, double run_secs)
 			int n = vsend_next_packet(x->D.vs, now, pkt, sizeof pkt);
 			if (n <= 0)
 				break;
-			if (udp_send(x, ufd, pkt, (size_t)n, peer) < 0)
+			if (udp_send(x, sfd, pkt, (size_t)n, peer) < 0)
 				x->D.send_errors++;
 			else
 				x->D.sent_packets++;
@@ -1118,7 +1166,7 @@ static void announce_start(struct pdispd *x)
 	}
 	struct mdns_svc ms;
 	mdns_svc_init(&ms, inst, label, (uint16_t)x->C.port, txt);
-	int me = mdns_start(&ms, &x->mdns);
+	int me = mdns_start(&ms, &x->root->mdns);
 	if (me == 0)
 		LOG("announcing \"%s\" on the local network (mDNS)", inst);
 	else
@@ -1129,21 +1177,21 @@ void discovery_apply(struct pdispd *x)
 {
 	/* the PC looks for devices that announce themselves while discovery is on (the same switch as its own
 	 * announcement) */
-	pthread_mutex_lock(&x->initiate_mu);
-	if (atomic_load(&x->discovery_on) && !x->browser && !x->C.insecure) {
-		if (mdns_browse_start(MDNS_DEVICE_SERVICE, &x->browser) != 0)
-			x->browser = NULL;
-	} else if (!atomic_load(&x->discovery_on) && x->browser) {
-		mdns_browse_stop(x->browser);
-		x->browser = NULL;
+	pthread_mutex_lock(&x->root->initiate_mu);
+	if (atomic_load(&x->root->discovery_on) && !x->root->browser && !x->C.insecure) {
+		if (mdns_browse_start(MDNS_DEVICE_SERVICE, &x->root->browser) != 0)
+			x->root->browser = NULL;
+	} else if (!atomic_load(&x->root->discovery_on) && x->root->browser) {
+		mdns_browse_stop(x->root->browser);
+		x->root->browser = NULL;
 	}
-	pthread_mutex_unlock(&x->initiate_mu);
-	const bool want = x->lfd >= 0 && !x->C.no_mdns && atomic_load(&x->discovery_on);
-	if (want && !x->mdns) {
+	pthread_mutex_unlock(&x->root->initiate_mu);
+	const bool want = x->lfd >= 0 && !x->C.no_mdns && atomic_load(&x->root->discovery_on);
+	if (want && !x->root->mdns) {
 		announce_start(x);
-	} else if (!want && x->mdns) {
-		mdns_stop(x->mdns);
-		x->mdns = NULL;
+	} else if (!want && x->root->mdns) {
+		mdns_stop(x->root->mdns);
+		x->root->mdns = NULL;
 		LOG("no longer announcing on the local network");
 		ctl_publish(x);
 	}
@@ -1210,6 +1258,17 @@ int run_session(struct pdispd *x, double run_secs)
 		ctl_set_usb_state(x, "waiting");
 	}
 
+	if (x->C.max_devices) {
+		int rc = run_multi(x, run_secs);
+		mdns_stop(x->root->mdns);
+		x->root->mdns = NULL;
+		mdns_browse_stop(x->root->browser);
+		x->root->browser = NULL;
+		control_stop();
+		if (x->lfd >= 0)
+			close(x->lfd);
+		return rc;
+	}
 	bool single = x->C.once || run_secs > 0; /* -o and -S serve one session and exit */
 	uint64_t grace_deadline = 0;		 /* while the monitor waits for a lost phone: when it gives up */
 	int exit_code = 0;
@@ -1249,6 +1308,12 @@ int run_session(struct pdispd *x, double run_secs)
 		}
 		if (end == END_STOP)
 			break;
+		if (end == END_PAIRED) { /* pairing is not the session -S and -o wait for, except that -o ends the
+					    daemon after any connection */
+			if (x->C.once)
+				break;
+			continue;
+		}
 		if (end == END_REJECTED) {
 			if (single)
 				break;
@@ -1270,10 +1335,10 @@ int run_session(struct pdispd *x, double run_secs)
 			ctl_publish(x);
 		}
 	}
-	mdns_stop(x->mdns);
-	x->mdns = NULL;
-	mdns_browse_stop(x->browser);
-	x->browser = NULL;
+	mdns_stop(x->root->mdns);
+	x->root->mdns = NULL;
+	mdns_browse_stop(x->root->browser);
+	x->root->browser = NULL;
 	teardown_output(x);
 	control_stop();
 	if (x->lfd >= 0)

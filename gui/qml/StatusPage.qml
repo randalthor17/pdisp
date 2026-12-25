@@ -9,6 +9,14 @@ Page {
     readonly property var session: st.session ? st.session : null
     readonly property var monitor: st.monitor ? st.monitor : null
     readonly property bool online: Backend.connected
+    // every device the daemon serves (several with pdispd -D N): the first connected one fills the card below, the others get a row each
+    readonly property var all: st.sessions ? st.sessions : []
+    function connectedList() { var r = []; for (var i = 0; i < page.all.length; i++) if (page.all[i].connected) r.push(page.all[i]); return r }
+    readonly property var connectedSessions: connectedList()
+    readonly property int firstId: connectedSessions.length > 0 ? connectedSessions[0].id : -1
+    readonly property var others: connectedSessions.slice(1)
+    function waitingEntry() { for (var i = 0; i < page.all.length; i++) if (!page.all[i].connected && page.all[i].monitor && page.all[i].monitor.grace) return page.all[i]; return null }
+    readonly property var waiting: waitingEntry()
 
     function clock(secs) {
         var s = Math.floor(secs), m = Math.floor(s / 60), h = Math.floor(m / 60)
@@ -75,7 +83,7 @@ Page {
                 text: "Disconnect"
                 kind: "tonal"
                 iconName: "link_off"
-                onClicked: Backend.disconnectDevice()
+                onClicked: Backend.disconnectDevice(page.firstId)
             }
         }
         MText {
@@ -88,15 +96,31 @@ Page {
 
     // a monitor kept for a lost device
     MCard {
-        visible: page.online && page.session === null && page.monitor !== null && page.monitor.grace
+        visible: page.online && page.waiting !== null
         tone: "tertiary"
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.s3
             MIcon { name: "schedule"; size: 24; color: Theme.fgTertiaryContainer }
             MText { Layout.fillWidth: true; color: Theme.fgTertiaryContainer
-                text: "The monitor " + (page.monitor ? page.monitor.connector : "") + " is kept for a short while, so the device can come back to the same windows." }
-            MButton { text: "Remove now"; kind: "text"; onClicked: Backend.disconnectDevice() }
+                text: "The monitor " + (page.waiting ? page.waiting.monitor.connector : "") + " is kept for a short while, so the device can come back to the same windows." }
+            MButton { text: "Remove now"; kind: "text"; onClicked: Backend.disconnectDevice(page.waiting.id) }
+        }
+    }
+
+    // the other devices, when there are several
+    Repeater {
+        model: page.others
+        MCard {
+            tone: "high"
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.s3
+                MIcon { name: modelData.transport === "usb" ? "usb" : "wifi"; size: 24; color: Theme.fgSurface }
+                MText { Layout.fillWidth: true; color: Theme.fgSurface
+                    text: modelData.device + "  ·  " + (modelData.transport === "usb" ? "USB cable" : "Wi-Fi") + "  ·  " + modelData.width + "×" + modelData.height + " at " + Math.round(modelData.refresh_hz) + " Hz  ·  " + modelData.fps.toFixed(0) + " pictures/s" }
+                MButton { text: "Disconnect"; kind: "tonal"; iconName: "link_off"; onClicked: Backend.disconnectDevice(modelData.id) }
+            }
         }
     }
 

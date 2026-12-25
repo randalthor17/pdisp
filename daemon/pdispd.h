@@ -47,12 +47,11 @@
 extern volatile sig_atomic_t pdispd_stop; /* set by SIGINT and SIGTERM */
 extern uint64_t pdispd_t_start;		  /* the log's time origin */
 
-#define LOG(...)                                                                                                       \
-	do {                                                                                                           \
-		fprintf(stderr, "[%8.3f] ", (net_now_us() - pdispd_t_start) / 1e6);                                    \
-		fprintf(stderr, __VA_ARGS__);                                                                          \
-		fputc('\n', stderr);                                                                                   \
-	} while (0)
+/* One log line, written in one piece (sessions run in threads). A session thread's lines carry its tag ("#2 SM-X510").
+ */
+extern __thread char pdispd_log_tag[48];
+void pdispd_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+#define LOG(...) pdispd_log(__VA_ARGS__)
 
 /* ---- configuration from the command line */
 
@@ -73,9 +72,11 @@ struct config {
 	bool no_mdns;		  /* do not announce this PC on the local network */
 	const char *touch_hook;	  /* a command run when the touchscreen exists, to bind it to the virtual output
 				     (docs/touch.md) */
-	unsigned grace_secs; /* after a lost link, keep the virtual output this long for the phone to come back (0 =
-				tear it down at once) */
-	bool once;	     /* serve one session and exit instead of waiting for the next device */
+	unsigned grace_secs;  /* after a lost link, keep the virtual output this long for the phone to come back (0 =
+				 tear it down at once) */
+	unsigned max_devices; /* -D N: serve up to N devices at once, each in a thread of its own; 0 = the classic loop,
+				 one device at a time */
+	bool once;	      /* serve one session and exit instead of waiting for the next device */
 	bool usb;	  /* look for a USB cable (accessory mode); without -W this replaces listening on the network */
 	bool also_net;	  /* -W: with -u, listen on the network as well */
 	unsigned usb_vid; /* only consider this USB vendor (0 = any) */
@@ -96,7 +97,8 @@ enum {
 	CONF_F = 16,
 	CONF_CODECS = 32,
 	CONF_SCALE = 64,
-	CONF_Q = 128
+	CONF_Q = 128,
+	CONF_D = 256 /* -D */
 };
 
 /* ---- the live session */
@@ -197,7 +199,30 @@ struct pdispd {
 	char ks_path[1100];
 	char conf_path[1100]; /* the settings file a client can change; read at start */
 
-	struct ctl_state cs;	 /* the state a GUI shows, kept up to date by the streaming loop */
+	struct pdispd *root;   /* the daemon's shared part (itself, until sessions run in threads of their own): the
+				  control state, the switches, the PC-started request */
+	pthread_mutex_t cs_mu; /* guards cs, which every session fills in */
+	/* the sessions that run in threads (pdispd_multi.c); the root keeps the list */
+	pthread_mutex_t reg_mu;
+	struct pdispd *reg[CTL_MAX_SESSIONS];
+	atomic_int usb_sessions; /* sessions that arrived over the cable: the cable is looked for again when it is 0 */
+	atomic_int in_grace;	 /* (a session) its device was lost and its monitor waits for it */
+	atomic_int abandon;	 /* (a session) give up waiting for the lost device, the slot is needed */
+	int shared_ufd;		 /* (root, -D) the one datagram socket of the port; -1 when there is none */
+	atomic_ullong cards_taken; /* (root) evdi cards held by sessions: one process can open a card twice, so the
+				      daemon keeps count itself */
+	atomic_int served; /* (root) a session that was more than a pairing has ended: -S then stops, as -o does after
+			      any connection */
+	atomic_ullong card_released_us; /* (root) when a session last let go of its evdi card: the kernel takes a moment
+					   to offer it again */
+	atomic_int router_stop;
+	int route_fd, sess_fd; /* (a session) the two ends of the socketpair the router forwards its datagrams through;
+				  -1 without one */
+	atomic_uint route_id;  /* (a session) the session id its datagrams carry, 0 while it has none */
+	bool routed;	       /* (a session) it reads its datagrams from sess_fd and sends them from shared_ufd */
+	struct conn_box *mb;   /* (a session) where the main thread hands a returning device's connection */
+	int slot;	       /* the entry of cs.sess this session fills in (0 while the daemon serves one device) */
+	struct ctl_state cs;   /* the state a GUI shows, kept up to date by the streaming loop */
 	atomic_int discovery_on; /* announce this PC on the network (mDNS); a client can switch it at run time */
 	atomic_int usb_on; /* look for USB cables (only meaningful when started with -u); a client can switch it at run
 			      time */
@@ -237,6 +262,8 @@ enum end_reason {
 	END_PC_USER,  /* the user chose Disconnect on the PC (the control socket): the phone is told it is final */
 	END_LOCK,     /* the phone's screen locked */
 	END_LINK,     /* the link failed: the phone may come back */
+	END_PAIRED,   /* a device was paired (no session): like END_REJECTED, but not a refusal; -S goes on waiting for
+			 the session */
 	END_REJECTED, /* nobody was served (refused, failed setup): the monitor, if there is one, is as it was */
 	END_FATAL,    /* the daemon cannot go on */
 };
@@ -252,6 +279,18 @@ struct conn {
 	bool consented;	 /* the PC's user started this connection: serve() does not ask them again */
 	struct proto_hello hello;
 };
+
+/* a connection handed to a session that waits for its device to come back */
+struct conn_box {
+	pthread_mutex_t mu;
+	bool full, usb;
+	struct sec_udp secudp;
+	struct conn c;
+};
+
+/* ---- pdispd_multi.c: sessions in threads */
+int run_multi(struct pdispd *x, double run_secs);
+void multi_each(struct pdispd *root, void (*fn)(struct pdispd *s, void *arg), void *arg);
 
 /* ---- pdispd_settings.c: the settings file and the "set" command */
 void conf_load(struct pdispd *x);
@@ -297,7 +336,7 @@ void ctl_set_usb_state(struct pdispd *x, const char *s);
 void ctl_session_numbers(struct pdispd *x, uint64_t now);
 void ctl_session_begin(struct pdispd *x, const char *device);
 void ctl_session_end(struct pdispd *x);
-void op_disconnect(void *user);
+void op_disconnect(void *user, int id);
 int op_devices(void *user, struct jw *w);
 int op_remove_device(void *user, const char *prefix);
 
@@ -309,6 +348,7 @@ void on_frame(const struct vdisplay_frame *f, void *user);
 int reject(struct net_ctl *c, uint16_t reason, const char *text);
 void refuse_busy(struct pdispd *x);
 ssize_t udp_send(struct pdispd *x, int fd, const void *buf, size_t n, const struct sockaddr_in *peer);
+ssize_t udp_recv(struct pdispd *x, int fd, void *buf, size_t cap, struct sockaddr_in *from);
 void conn_init(struct conn *c);
 void conn_close(struct conn *c);
 void service_display(struct pdispd *x);

@@ -17,7 +17,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("the evdi module is loaded with a device already created"):
         machine.succeed("lsmod | grep -q '^evdi '")
-        machine.succeed("test \"$(cat /sys/devices/evdi/count)\" = 1")
+        machine.succeed("test \"$(cat /sys/devices/evdi/count)\" = 2")
 
     with subtest("the udev rule is installed, the tools are on the path"):
         machine.succeed("grep -rq 'ATTR{idVendor}==\"04e8\"' /etc/udev/rules.d/")  # Samsung, from 70-pdisp.rules
@@ -31,7 +31,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("loginctl enable-linger alice")
         machine.wait_for_unit("user@1000.service")
         out = user("cat pdispd")
-        assert "-P ask" in out and "pdisp-pair-prompt" in out and "-g 7" in out and "-u -W" in out, out
+        assert "-P ask" in out and "pdisp-pair-prompt" in out and "-g 7" in out and "-u -W" in out and "-D 2" in out, out
         user("start pdispd")
         machine.wait_until_succeeds("ss -ltn | grep -q 47110")
         user("is-active pdispd")

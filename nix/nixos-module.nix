@@ -3,7 +3,7 @@
 { config, lib, pkgs, ... }:
 let
   cfg = config.services.pdisp;
-  args = [ "-p" (toString cfg.port) "-P" "ask" "-A" "${cfg.package}/bin/pdisp-pair-prompt" ]
+  args = [ "-p" (toString cfg.port) "-P" "ask" "-A" "${cfg.package}/bin/pdisp-pair-prompt" "-D" (toString cfg.evdiDevices) ]
     ++ lib.optionals cfg.usb [ "-u" "-W" ] # a cable and the network at the same time
     ++ cfg.extraArgs;
 in
@@ -47,8 +47,8 @@ in
 
     evdiDevices = lib.mkOption {
       type = lib.types.ints.positive;
-      default = 1;
-      description = "How many virtual display devices the evdi module creates when it loads (one per device that can be connected at once).";
+      default = 2;
+      description = "How many virtual display devices the evdi module creates when it loads, and how many devices the daemon serves at once (pdispd -D): one virtual display per connected device.";
     };
 
     extraArgs = lib.mkOption {

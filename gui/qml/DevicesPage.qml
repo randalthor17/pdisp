@@ -8,7 +8,8 @@ Page {
     property string removing: ""
     property string removingName: ""
     // the paired device that is streaming right now (the state names the device the way it named itself)
-    function isConnected(d) { return !!Backend.state.session && Backend.state.session.device === d.name }
+    function sessionOf(d) { var a = Backend.state.sessions ? Backend.state.sessions : []; for (var i = 0; i < a.length; i++) if (a[i].connected && a[i].device === d.name) return a[i]; return null }
+    function isConnected(d) { return sessionOf(d) !== null }
 
     headerRight: MIconButton { iconName: "refresh"; fallback: "↻"; tip: "Refresh"; enabled: Backend.connected; onClicked: Backend.refreshDevices() }
 
@@ -44,7 +45,7 @@ Page {
                     MText { Layout.fillWidth: true; text: modelData.address + (modelData.paired ? "  ·  paired" : "  ·  not paired"); kind: "label"; scale: "m"; color: Theme.fgSurfaceVariant; elide: Text.ElideRight; wrapMode: Text.NoWrap }
                 }
                 MButton { visible: !modelData.paired; text: "Pair"; kind: "tonal"; enabled: !Backend.state.initiate; onClicked: Backend.pairDevice(modelData.address) }
-                MButton { visible: modelData.paired; text: "Connect"; kind: "filled"; enabled: !Backend.state.initiate && !Backend.state.session; onClicked: Backend.connectDevice(modelData.address) }
+                MButton { visible: modelData.paired; text: "Connect"; kind: "filled"; enabled: !Backend.state.initiate && !page.isConnected(modelData); onClicked: Backend.connectDevice(modelData.address) }
             }
         }
     }
@@ -94,7 +95,7 @@ Page {
                     MText { visible: page.isConnected(modelData); text: "Connected"; kind: "label"; scale: "m"; color: Theme.primary }
                     MText { Layout.fillWidth: true; text: modelData.fingerprint; font.family: "monospace"; kind: "label"; scale: "m"; color: Theme.fgSurfaceVariant; elide: Text.ElideRight; wrapMode: Text.NoWrap }
                 }
-                MButton { visible: page.isConnected(modelData); text: "Disconnect"; kind: "tonal"; onClicked: Backend.disconnectDevice() }
+                MButton { visible: page.isConnected(modelData); text: "Disconnect"; kind: "tonal"; onClicked: Backend.disconnectDevice(page.sessionOf(modelData).id) }
                 MIconButton { iconName: "delete"; fallback: "✕"; kind: "error"; tip: "Forget"
                     onClicked: { page.removing = modelData.fingerprint; page.removingName = modelData.name; confirm.open() } }
             }

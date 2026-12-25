@@ -46,8 +46,14 @@ void touch_start(struct pdispd *x, const struct proto_hello *h, unsigned w, unsi
 							  : "the phone has none");
 		return;
 	}
+	char tname[40] = "pdisp touchscreen",
+	     pname[40] = "pdisp stylus"; /* a second device's are told apart by number */
+	if (x->slot) {
+		snprintf(tname, sizeof tname, "pdisp touchscreen %d", x->slot + 1);
+		snprintf(pname, sizeof pname, "pdisp stylus %d", x->slot + 1);
+	}
 	struct touch_config tc = {
-		.name = "pdisp touchscreen",
+		.name = tname,
 		.width = w,
 		.height = hgt,
 		.dpi = h->density_dpi,
@@ -64,7 +70,7 @@ void touch_start(struct pdispd *x, const struct proto_hello *h, unsigned w, unsi
 			return;
 		}
 	}
-	struct pen_config pc = {.name = "pdisp stylus", .width = w, .height = hgt, .dpi = h->density_dpi};
+	struct pen_config pc = {.name = pname, .width = w, .height = hgt, .dpi = h->density_dpi};
 	if (h->device_caps & PROTO_CAP_STYLUS) {
 		e = pen_open(&pc, &x->pendev);
 		if (e) {
@@ -80,17 +86,29 @@ void touch_start(struct pdispd *x, const struct proto_hello *h, unsigned w, unsi
 	if (x->C.touch_hook) {
 		signal(SIGCHLD, SIG_IGN); /* nobody waits for the hook */
 		pid_t pid = fork();
-		if (pid == 0) {
-			char wb[16], hb[16];
-			snprintf(wb, sizeof wb, "%u", w);
-			snprintf(hb, sizeof hb, "%u", hgt);
-			setenv("PDISP_OUTPUT", out, 1);
-			setenv("PDISP_OUTPUT_ID", id, 1);
-			setenv("PDISP_TOUCH_DEVICE", x->touchdev ? tc.name : "", 1);
-			setenv("PDISP_STYLUS_DEVICE", x->pendev ? pc.name : "", 1);
-			setenv("PDISP_WIDTH", wb, 1);
-			setenv("PDISP_HEIGHT", hb, 1);
-			execl("/bin/sh", "sh", "-c", x->C.touch_hook, (char *)NULL);
+		if (pid == 0) { /* the environment is built here, not with setenv: other threads may be running */
+			extern char **environ;
+			char *envp[256];
+			size_t ne = 0;
+			for (char **e2 = environ; e2 && *e2 && ne < 240; e2++)
+				if (strncmp(*e2, "PDISP_OUTPUT", 12) && strncmp(*e2, "PDISP_TOUCH_DEVICE", 18) &&
+				    strncmp(*e2, "PDISP_STYLUS_DEVICE", 19) && strncmp(*e2, "PDISP_WIDTH", 11) &&
+				    strncmp(*e2, "PDISP_HEIGHT", 12))
+					envp[ne++] = *e2;
+			char b[5][200];
+			snprintf(b[0], sizeof b[0], "PDISP_OUTPUT=%s", out);
+			snprintf(b[1], sizeof b[1], "PDISP_OUTPUT_ID=%s", id);
+			snprintf(b[2], sizeof b[2], "PDISP_TOUCH_DEVICE=%s", x->touchdev ? tc.name : "");
+			snprintf(b[3], sizeof b[3], "PDISP_STYLUS_DEVICE=%s", x->pendev ? pc.name : "");
+			snprintf(b[4], sizeof b[4], "PDISP_WIDTH=%u", w);
+			char hb2[40];
+			snprintf(hb2, sizeof hb2, "PDISP_HEIGHT=%u", hgt);
+			for (int k = 0; k < 5; k++)
+				envp[ne++] = b[k];
+			envp[ne++] = hb2;
+			envp[ne] = NULL;
+			char *const av[] = {"sh", "-c", (char *)x->C.touch_hook, NULL};
+			execve("/bin/sh", av, envp);
 			_exit(127);
 		}
 	} else {

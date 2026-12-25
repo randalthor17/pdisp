@@ -10,12 +10,11 @@
 
 #include "json.h"
 
-/* What the daemon tells its clients. Plain values, copied under a lock. */
-struct ctl_state {
-	bool usb, net; /* transports in use */
-	unsigned port;
-	char usb_state[12]; /* "off", "waiting" (looking for a cable) or "accessory" (a device is in accessory mode) */
-	bool session;	    /* a device is connected */
+/* One device the daemon serves, and the virtual monitor it holds (the monitor outlives the connection during the grace
+ * period). */
+struct ctl_session {
+	bool used;    /* the slot belongs to a session: it holds a device, a monitor, or both */
+	bool session; /* a device is connected */
 	char device[64];
 	char transport[8];	/* "usb" or "network" */
 	char codec[8];		/* "hevc" or "h264": what the session streams */
@@ -28,8 +27,20 @@ struct ctl_state {
 	bool monitor; /* the virtual monitor exists (also during the grace period) */
 	char connector[32];
 	bool grace; /* the monitor is kept for a device that was lost */
+};
+
+#define CTL_MAX_SESSIONS 8
+
+/* What the daemon tells its clients. Plain values, copied under a lock. `session` and `monitor` in the JSON describe
+ * the first slot that has one (for clients that know of one device only); `sessions` lists them all. */
+struct ctl_state {
+	bool usb, net; /* transports in use */
+	unsigned port;
+	char usb_state[12]; /* "off", "waiting" (looking for a cable) or "accessory" (a device is in accessory mode) */
+	struct ctl_session sess[CTL_MAX_SESSIONS];
 	/* settings, as they are now (the ones a client may change: see set_config) */
-	unsigned refresh_cap_hz, bitrate_kbps, max_bitrate_kbps, grace_secs, refine_frames, coded_scale_percent;
+	unsigned refresh_cap_hz, bitrate_kbps, max_bitrate_kbps, grace_secs, refine_frames, coded_scale_percent,
+		max_devices;
 	char codecs[16];    /* the codecs a session may use: "hevc,h264", "hevc" or "h264" */
 	bool discovery;	    /* the PC announces itself on the network */
 	bool usb_enabled;   /* the daemon looks for USB cables (false also when it was not started with -u) */
@@ -39,7 +50,7 @@ struct ctl_state {
 };
 
 struct control_ops {
-	void (*disconnect)(void *user);			      /* end the session now, remove the monitor */
+	void (*disconnect)(void *user, int id);		      /* end the session now, remove the monitor */
 	int (*devices)(void *user, struct jw *w);	      /* append "devices":[{fingerprint,name}] to the reply */
 	int (*remove_device)(void *user, const char *prefix); /* number removed, or a negative errno */
 	/* change one setting and keep it for the next start; 0 or a negative errno with the reason in err */

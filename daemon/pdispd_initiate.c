@@ -7,12 +7,12 @@
 /* What the PC-started connection is doing, for the control state and the log. Empty text clears it. */
 static void initiate_status(struct pdispd *x, const char *fmt, ...)
 {
-	char text[sizeof x->cs.initiate];
+	char text[sizeof x->root->cs.initiate];
 	va_list ap;
 	va_start(ap, fmt);
 	vsnprintf(text, sizeof text, fmt, ap);
 	va_end(ap);
-	snprintf(x->cs.initiate, sizeof x->cs.initiate, "%s", text);
+	snprintf(x->root->cs.initiate, sizeof x->root->cs.initiate, "%s", text);
 	if (text[0])
 		LOG("%s", text);
 	ctl_publish(x);
@@ -35,20 +35,29 @@ int op_initiate(void *user, const char *address, int purpose, char *err, size_t 
 		snprintf(err, errcap, "this daemon runs without security (-I): it cannot pair or connect to a device");
 		return -EINVAL;
 	}
-	if (x->cs.session) {
-		snprintf(err, errcap, "a device is connected: disconnect it first (one at a time)");
+	unsigned running = 0,
+		 room = x->C.max_devices ? x->C.max_devices : 1; /* devices served now, and how many may be */
+	pthread_mutex_lock(&x->root->cs_mu);
+	for (int i = 0; i < CTL_MAX_SESSIONS; i++)
+		running += x->root->cs.sess[i].used && x->root->cs.sess[i].session;
+	pthread_mutex_unlock(&x->root->cs_mu);
+	if (running >= room) {
+		snprintf(err, errcap,
+			 room > 1 ? "this PC serves %u devices already: disconnect one first"
+				  : "a device is connected: disconnect it first (one at a time)",
+			 room);
 		return -EBUSY;
 	}
-	pthread_mutex_lock(&x->initiate_mu);
-	bool busy = x->initiate.pending || x->initiate.active;
+	pthread_mutex_lock(&x->root->initiate_mu);
+	bool busy = x->root->initiate.pending || x->root->initiate.active;
 	if (!busy) {
-		memcpy(x->initiate.host, address, hl);
-		x->initiate.host[hl] = 0;
-		x->initiate.port = port;
-		x->initiate.purpose = purpose;
-		x->initiate.pending = true;
+		memcpy(x->root->initiate.host, address, hl);
+		x->root->initiate.host[hl] = 0;
+		x->root->initiate.port = port;
+		x->root->initiate.purpose = purpose;
+		x->root->initiate.pending = true;
 	}
-	pthread_mutex_unlock(&x->initiate_mu);
+	pthread_mutex_unlock(&x->root->initiate_mu);
 	if (busy) {
 		snprintf(err, errcap, "another connection is being set up");
 		return -EBUSY;
@@ -58,9 +67,9 @@ int op_initiate(void *user, const char *address, int purpose, char *err, size_t 
 
 bool initiate_pending(struct pdispd *x)
 {
-	pthread_mutex_lock(&x->initiate_mu);
-	bool p = x->initiate.pending;
-	pthread_mutex_unlock(&x->initiate_mu);
+	pthread_mutex_lock(&x->root->initiate_mu);
+	bool p = x->root->initiate.pending;
+	pthread_mutex_unlock(&x->root->initiate_mu);
 	return p;
 }
 
@@ -99,17 +108,17 @@ int initiate_connection(struct pdispd *x, struct conn *c)
 	char host[64];
 	unsigned port;
 	int purpose;
-	pthread_mutex_lock(&x->initiate_mu);
-	if (!x->initiate.pending) {
-		pthread_mutex_unlock(&x->initiate_mu);
+	pthread_mutex_lock(&x->root->initiate_mu);
+	if (!x->root->initiate.pending) {
+		pthread_mutex_unlock(&x->root->initiate_mu);
 		return 0;
 	}
-	snprintf(host, sizeof host, "%s", x->initiate.host);
-	port = x->initiate.port;
-	purpose = x->initiate.purpose;
-	x->initiate.pending = false;
-	x->initiate.active = true;
-	pthread_mutex_unlock(&x->initiate_mu);
+	snprintf(host, sizeof host, "%s", x->root->initiate.host);
+	port = x->root->initiate.port;
+	purpose = x->root->initiate.purpose;
+	x->root->initiate.pending = false;
+	x->root->initiate.active = true;
+	pthread_mutex_unlock(&x->root->initiate_mu);
 
 	int ret = 0;
 	initiate_status(x, "connecting to %s:%u", host, port);
@@ -194,9 +203,9 @@ int initiate_connection(struct pdispd *x, struct conn *c)
 		initiate_status(x, "%s did not answer the connection", who);
 	conn_close(c);
 done:
-	pthread_mutex_lock(&x->initiate_mu);
-	x->initiate.active = false;
-	pthread_mutex_unlock(&x->initiate_mu);
+	pthread_mutex_lock(&x->root->initiate_mu);
+	x->root->initiate.active = false;
+	pthread_mutex_unlock(&x->root->initiate_mu);
 	return ret;
 }
 
@@ -221,10 +230,10 @@ int op_nearby(void *user, struct jw *w)
 	struct pdispd *x = user;
 	struct mdns_found list[16];
 	int n = 0;
-	pthread_mutex_lock(&x->initiate_mu); /* also guards the browser pointer against discovery_apply */
-	if (x->browser)
-		n = mdns_browse_list(x->browser, list, 16);
-	pthread_mutex_unlock(&x->initiate_mu);
+	pthread_mutex_lock(&x->root->initiate_mu); /* also guards the browser pointer against discovery_apply */
+	if (x->root->browser)
+		n = mdns_browse_list(x->root->browser, list, 16);
+	pthread_mutex_unlock(&x->root->initiate_mu);
 	jw_arr_begin(w, "nearby");
 	for (int i = 0; i < n; i++) {
 		char addr[48];

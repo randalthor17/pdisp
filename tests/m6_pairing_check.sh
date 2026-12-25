@@ -17,15 +17,16 @@ command -v niri >/dev/null 2>&1 || skip "niri not installed"
 niri msg --json outputs >/dev/null 2>&1 || skip "no running niri session"
 
 PORT=${PDISP_TEST_PORT:-24116}
+sock=$(mktemp -u /tmp/pdisp-m6-XXXXXX.sock) # its own control socket: the default one is the user's, and an open GUI there answers (or ignores) the pairing questions
 dpid=
-cleanup() { [ -n "$dpid" ] && kill "$dpid" 2>/dev/null; wait 2>/dev/null; }
+cleanup() { [ -n "$dpid" ] && kill "$dpid" 2>/dev/null; wait 2>/dev/null; rm -f "$sock"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $*"; echo "--- daemon:"; grep -v '^\[libevdi\|^libva' "$art/daemon.log" 2>/dev/null | tail -12; echo "--- viewer:"; tail -8 "$art/viewer.log" 2>/dev/null; exit 1; }
 rm -rf "$art/pc" "$art/phoneA" "$art/phoneB"; mkdir -p "$art/pc" "$art/phoneA" "$art/phoneB"; chmod 700 "$art/pc"
 
 start_daemon() { # start_daemon <mode> [extra args...]; the daemon serves one session and exits (-o) unless asked otherwise
 	local mode=$1; shift
-	"$daemon" -p "$PORT" -K "$art/pc" -P "$mode" "$@" >"$art/daemon.log" 2>&1 &
+	"$daemon" -C "$sock" -p "$PORT" -K "$art/pc" -P "$mode" "$@" >"$art/daemon.log" 2>&1 &
 	dpid=$!
 	local i=0; while [ $i -lt 40 ] && ! grep -q "listening on port" "$art/daemon.log"; do
 		kill -0 "$dpid" 2>/dev/null || { wait "$dpid"; [ $? = 3 ] && skip "no free evdi device"; fail "daemon exited early"; }
@@ -86,7 +87,7 @@ echo "ok 4: another key rejected"
 stop_daemon
 ask() { # ask <answer> [-Q mode] [viewer args]: a daemon with that answer on stdin, and the viewer against it
 	local ans=$1 qmode=$2; shift 2
-	"$daemon" -p "$PORT" -K "$art/pc" -P ask -Q "$qmode" -o < <(sleep 3; echo "$ans") >"$art/daemon.log" 2>&1 &
+	"$daemon" -C "$sock" -p "$PORT" -K "$art/pc" -P ask -Q "$qmode" -o < <(sleep 3; echo "$ans") >"$art/daemon.log" 2>&1 &
 	dpid=$!
 	local i=0; while [ $i -lt 40 ] && ! grep -q "listening on port" "$art/daemon.log"; do sleep 0.25; i=$((i + 1)); done
 	run_viewer "$art/phoneB" "$@"
@@ -126,7 +127,7 @@ echo "ok 5a: the connection prompt is asked every time"
 mkdir -p "$art/phoneC"
 ask_cmd() { # ask_cmd <shell command> <-Q mode> [viewer args]
 	local cmd=$1 qmode=$2; shift 2
-	"$daemon" -p "$PORT" -K "$art/pc" -P ask -Q "$qmode" -A "$cmd" -o </dev/null >"$art/daemon.log" 2>&1 &
+	"$daemon" -C "$sock" -p "$PORT" -K "$art/pc" -P ask -Q "$qmode" -A "$cmd" -o </dev/null >"$art/daemon.log" 2>&1 &
 	dpid=$!
 	local i=0; while [ $i -lt 40 ] && ! grep -q "listening on port" "$art/daemon.log"; do sleep 0.25; i=$((i + 1)); done
 	run_viewer "$art/phoneC" "$@"
@@ -192,7 +193,7 @@ fi
 
 # 8. an identity file that other users can read is refused
 chmod 644 "$art/pc/identity"
-"$daemon" -p "$PORT" -K "$art/pc" -P deny -o >"$art/daemon.log" 2>&1; rc=$?
+"$daemon" -C "$sock" -p "$PORT" -K "$art/pc" -P deny -o >"$art/daemon.log" 2>&1; rc=$?
 [ "$rc" = 1 ] && grep -q "cannot use the identity" "$art/daemon.log" || fail "a world-readable identity was accepted (exit $rc)"
 chmod 600 "$art/pc/identity"
 echo "ok 8: world-readable identity refused"

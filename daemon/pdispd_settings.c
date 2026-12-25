@@ -24,14 +24,16 @@ void conf_load(struct pdispd *x)
 		}
 		unsigned v = (unsigned)strtoul(val, NULL, 10);
 		if (!strcmp(line, "discovery")) {
-			atomic_store(&x->discovery_on, v != 0);
+			atomic_store(&x->root->discovery_on, v != 0);
 			continue;
 		}
 		if (!strcmp(line, "usb")) {
-			atomic_store(&x->usb_on, v != 0);
+			atomic_store(&x->root->usb_on, v != 0);
 			continue;
 		}
-		if (!strcmp(line, "refresh_cap_hz") && !(x->cli_set & CONF_R) && (v == 0 || (v >= 24 && v <= 480)))
+		if (!strcmp(line, "max_devices") && !(x->cli_set & CONF_D) && v <= CTL_MAX_SESSIONS)
+			x->C.max_devices = v;
+		else if (!strcmp(line, "refresh_cap_hz") && !(x->cli_set & CONF_R) && (v == 0 || (v >= 24 && v <= 480)))
 			x->C.max_hz_mhz = v * 1000;
 		else if (!strcmp(line, "bitrate_kbps") && !(x->cli_set & CONF_B) && v >= 1000 && v <= 200000)
 			x->C.bitrate = v;
@@ -62,9 +64,10 @@ int conf_save(struct pdispd *x)
 	fprintf(f,
 		"# written by pdisp: settings changed through the control socket\n"
 		"refresh_cap_hz=%u\nbitrate_kbps=%u\nmax_bitrate_kbps=%u\ngrace_secs=%u\nrefine_frames=%u\n"
-		"codecs=%s\ncoded_scale_percent=%u\ndiscovery=%d\nusb=%d\n",
+		"codecs=%s\ncoded_scale_percent=%u\ndiscovery=%d\nusb=%d\nmax_devices=%u\n",
 		x->C.max_hz_mhz / 1000, x->C.bitrate, x->C.max_bitrate, x->C.grace_secs, x->C.refine_frames,
-		codecs_text, x->C.coded_percent, atomic_load(&x->discovery_on) != 0, atomic_load(&x->usb_on) != 0);
+		codecs_text, x->C.coded_percent, atomic_load(&x->root->discovery_on) != 0,
+		atomic_load(&x->root->usb_on) != 0, x->C.max_devices);
 	if (fclose(f) != 0 || rename(tmp, x->conf_path) != 0)
 		return -errno;
 	return 0;
@@ -97,13 +100,13 @@ int op_set_config(void *user, const char *key, const char *value, char *err, siz
 				snprintf(err, errcap, "this daemon was not started with -u: it does not use USB");
 				return -EINVAL;
 			}
-			atomic_store(&x->usb_on, on);
+			atomic_store(&x->root->usb_on, on);
 		} else {
 			if (x->C.no_mdns) {
 				snprintf(err, errcap, "this daemon was started with -M: it never announces itself");
 				return -EINVAL;
 			}
-			atomic_store(&x->discovery_on, on);
+			atomic_store(&x->root->discovery_on, on);
 		}
 		if (conf_save(x) != 0)
 			LOG("cannot save the settings to %s", x->conf_path);
@@ -138,6 +141,11 @@ int op_set_config(void *user, const char *key, const char *value, char *err, siz
 		if (v > 400)
 			goto range;
 		x->C.refine_frames = (unsigned)v;
+	} else if (!strcmp(key, "max_devices")) { /* the threads and cards are set up when the daemon starts: used from
+						     the next start */
+		if (v > CTL_MAX_SESSIONS)
+			goto range;
+		x->C.max_devices = (unsigned)v;
 	} else if (!strcmp(key, "coded_scale_percent")) {
 		if (v < CODED_PERCENT_MIN || v > CODED_PERCENT_MAX)
 			goto range;
