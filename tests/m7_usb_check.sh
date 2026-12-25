@@ -74,7 +74,10 @@ cad=$(grep CADENCE "$art/stats.txt" | tail -3)
 [ "$(echo "$cad" | wc -l)" = 3 ] || fail "no cadence statistics from the app"
 echo "$cad" | while read -r line; do
 	p95=$(echo "$line" | sed -n 's/.*p95=\([0-9.]*\).*/\1/p'); late=$(echo "$line" | sed -n 's/.*over25=\([0-9]*\).*/\1/p')
-	awk -v p="$p95" -v l="$late" 'BEGIN { exit !(p <= 20 && l <= 9) }' || { echo "FAIL: cadence p95 ${p95} ms, ${late} frames over 25 ms"; exit 1; }
+	awk -v p="$p95" -v l="$late" 'BEGIN { exit !(p <= 20 && l <= 9) }' || {
+		# the daemon is several times slower under the sanitizers: the frame cadence is a timing budget like the others
+		if [ -n "${PDISP_TEST_SLOW:-}" ]; then echo "WARNING (not checked under the sanitizers): cadence p95 ${p95} ms, ${late} frames over 25 ms"; else echo "FAIL: cadence p95 ${p95} ms, ${late} frames over 25 ms"; exit 1; fi
+	}
 done || exit 1
 lost=$(grep -E "frames [0-9]+ " "$dlog" | tail -1 | sed -n 's/.*lost \([0-9]*\).*/\1/p')
 [ "${lost:-99}" -le 30 ] || fail "$lost frames lost on a reliable cable"

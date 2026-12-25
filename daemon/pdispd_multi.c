@@ -108,6 +108,8 @@ static void *session_main(void *arg)
 	uint64_t deadline = 0;
 	for (;;) {
 		enum end_reason end = serve(x, &c, run_secs);
+		if (end != END_PAIRED)
+			atomic_store(&x->root->served, 1);
 		atomic_store(&x->route_id, 0);
 		ctl_session_end(x);
 		bool was_usb = x->usb_conn;
@@ -211,6 +213,8 @@ static int dispatch(struct pdispd *root, struct conn *c, double run_secs)
 			}
 			memcpy(s, root, sizeof *s); /* the settings as they are now */
 			memset(&s->D, 0, sizeof s->D);
+			s->brightness = __atomic_load_n(&root->brightness, __ATOMIC_RELAXED);
+			s->brightness_sent = -1;
 			s->touchdev = NULL;
 			s->pendev = NULL;
 			s->lfd = -1; /* a session never accepts */
@@ -326,7 +330,8 @@ int run_multi(struct pdispd *x, double run_secs)
 		if (single) {
 			while (sessions_running(x) && !pdispd_stop)
 				nap_100ms();
-			break;
+			if (x->C.once || atomic_load(&x->served) || pdispd_stop)
+				break; /* a pairing alone is not the session -S waits for */
 		}
 	}
 	for (int i = 0; i < 100 && sessions_running(x); i++) /* they end on the stop flag */

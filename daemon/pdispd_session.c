@@ -187,6 +187,8 @@ void on_brightness(unsigned percent, void *user)
 {
 	struct pdispd *x = user;
 	x->brightness = (int)percent;
+	__atomic_store_n(&x->root->brightness, (int)percent,
+			 __ATOMIC_RELAXED); /* the next device to connect is told too */
 	LOG("brightness set to %u %% by the host", percent);
 }
 

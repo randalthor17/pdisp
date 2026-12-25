@@ -27,7 +27,7 @@ initiate_text() { state | jq -r '.initiate // ""'; }
 wait_for() { local i=0 n=$(( ${2:-10} * 5 )); while [ $i -lt $n ]; do eval "$1" >/dev/null 2>&1 && return 0; sleep 0.2; i=$((i + 1)); done; return 1; }
 
 # -P ask: the PC's user is asked. -Q ask is the default too, but a connection the PC starts is not asked of the PC's user again.
-"$daemon" -C "$sock" -K "$art/pc" -P ask -p "$PORT" -t PDISPINIT -n pdisp-test -g 5 -M >"$art/daemon.log" 2>&1 &
+"$daemon" -C "$sock" -K "$art/pc" -P ask -p "$PORT" -t PDISPINIT -n pdisp-test -g 5 -M -D 1 >"$art/daemon.log" 2>&1 &
 dpid=$!
 i=0; while [ $i -lt 50 ] && ! [ -S "$sock" ]; do
 	kill -0 "$dpid" 2>/dev/null || { wait "$dpid"; [ $? = 3 ] && skip "no free evdi device"; fail "daemon exited early"; }

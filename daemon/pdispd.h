@@ -211,6 +211,10 @@ struct pdispd {
 	int shared_ufd;		 /* (root, -D) the one datagram socket of the port; -1 when there is none */
 	atomic_ullong cards_taken; /* (root) evdi cards held by sessions: one process can open a card twice, so the
 				      daemon keeps count itself */
+	atomic_int served; /* (root) a session that was more than a pairing has ended: -S then stops, as -o does after
+			      any connection */
+	atomic_ullong card_released_us; /* (root) when a session last let go of its evdi card: the kernel takes a moment
+					   to offer it again */
 	atomic_int router_stop;
 	int route_fd, sess_fd; /* (a session) the two ends of the socketpair the router forwards its datagrams through;
 				  -1 without one */

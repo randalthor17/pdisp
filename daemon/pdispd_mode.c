@@ -63,14 +63,25 @@ int bring_up(struct pdispd *x, const struct edid_params *ep, const struct edid_t
 	if (!x->D.vd) {
 		int card = x->C.card;
 		if (card < 0) { /* the first one nobody (in this daemon either) holds */
-			for (int i = 0; i < 32; i++) {
-				unsigned long long bit = 1ull << i;
-				if ((atomic_load(&x->root->cards_taken) & bit) || vdisplay_check_device(i) != 0)
-					continue;
-				if (!(atomic_fetch_or(&x->root->cards_taken, bit) & bit)) {
-					card = i;
-					break;
+			for (int attempt = 0; attempt < 40 && card < 0; attempt++) {
+				for (int i = 0; i < 32; i++) {
+					unsigned long long bit = 1ull << i;
+					if ((atomic_load(&x->root->cards_taken) & bit) || vdisplay_check_device(i) != 0)
+						continue;
+					if (!(atomic_fetch_or(&x->root->cards_taken, bit) & bit)) {
+						card = i;
+						break;
+					}
 				}
+				/* none free: wait a little if a card is being let go (a session ending, or the kernel
+				 * not yet offering it again), not if there is no such thing */
+				uint64_t rel = atomic_load(&x->root->card_released_us);
+				bool settling = atomic_load(&x->root->cards_taken) != 0 ||
+						(rel && net_now_us() - rel < 3000000);
+				if (card >= 0 || !settling || pdispd_stop)
+					break;
+				struct timespec ts = {0, 100 * 1000 * 1000};
+				nanosleep(&ts, NULL);
 			}
 		} else {
 			atomic_fetch_or(&x->root->cards_taken, 1ull << card);
@@ -236,6 +247,7 @@ void teardown_output(struct pdispd *x)
 		x->D.vd = NULL;
 		if (x->D.card_index >= 0)
 			atomic_fetch_and(&x->root->cards_taken, ~(1ull << x->D.card_index));
+		atomic_store(&x->root->card_released_us, net_now_us());
 	}
 	x->D.streaming = false;
 	x->D.width = x->D.height = x->D.refresh_mhz = 0;
